@@ -19,23 +19,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build switcher_0_7.exe (MinGW-w64)
+      - name: Build switcher_0_8.exe (MinGW-w64)
         shell: pwsh
         run: |
           g++ --version
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           g++ -std=c++17 -O3 -s -static -mwindows -Wall -Wextra -finput-charset=UTF-8 `
-            0.7/switcher_0_7.cpp -o dist/switcher_0_7.exe -lgdi32 -luser32 -lshell32
-          Copy-Item 0.7/exceptions.txt, 0.7/games.txt, 0.7/switch.wav, 0.7/on.wav, 0.7/off.wav, 0.7/README.md dist/
-          Compress-Archive -Path dist/* -DestinationPath Switcher-win64.zip -Force
+            0.8/switcher_0_8.cpp -o dist/switcher_0_8.exe -lgdi32 -luser32 -lshell32 -ladvapi32
+          Copy-Item 0.8/exceptions.txt, 0.8/games.txt, 0.8/switch.wav, 0.8/on.wav, 0.8/off.wav, 0.8/README.md dist/
+          Compress-Archive -Path dist/* -DestinationPath Switcher-v0.8-win64.zip -Force
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Switcher-win64
+          name: Switcher-v0.8-win64
           path: |
-            dist/switcher_0_7.exe
-            Switcher-win64.zip
+            dist/switcher_0_8.exe
+            Switcher-v0.8-win64.zip
 
       - name: Publish GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -44,6 +44,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          gh release create $tag dist/switcher_0_7.exe Switcher-win64.zip `
+          $ver = $tag.TrimStart('v')
+          $lines = Get-Content -Path CHANGELOG.md -Encoding UTF8
+          $notes = New-Object System.Collections.Generic.List[string]
+          $capture = $false
+          foreach ($line in $lines) {
+              if ($line -match "^## \[$([regex]::Escape($ver))\]") { $capture = $true; continue }
+              if ($capture -and $line -match "^## \[") { break }
+              if ($capture) { $notes.Add($line) }
+          }
+          $notesText = ($notes -join "`n").Trim()
+          if (-not $notesText) { $notesText = "Release $tag" }
+          [System.IO.File]::WriteAllText("release_notes.md", $notesText, [System.Text.Encoding]::UTF8)
+
+          gh release create $tag dist/switcher_0_8.exe Switcher-v0.8-win64.zip `
             --title "Switcher $tag" `
-            --notes-file CHANGELOG.md
+            --notes-file release_notes.md

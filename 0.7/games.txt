@@ -19,3 +19,8 @@ worldoftanks.exe
 aces.exe
 deadlock.exe
 robloxplayerbeta.exe
+
+# Редакторы кода и IDE (чтобы не мешало автопереключение при написании кода)
+code.exe
+pycharm64.exe
+pycharm.exe

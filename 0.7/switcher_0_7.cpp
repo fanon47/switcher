@@ -791,6 +791,15 @@ bool detect_is_game_window(HWND hwnd) {
         CloseHandle(hProc);
     }
 
+    // 1. Проверка по пользовательскому списку games.txt (высший приоритет — перекрывает встроенный белый список)
+    if (!full_path.empty()) {
+        for (const auto& pat : g_custom_games) {
+            if (!pat.empty() && (exe_name == pat || full_path.find(pat) != std::wstring::npos)) {
+                return true;
+            }
+        }
+    }
+
     // Белый список обычных программ и браузеров (даже в полноэкранном видео YouTube остаётся S)
     static const wchar_t* NON_GAME_EXES[] = {
         L"explorer.exe", L"searchhost.exe", L"shellexperiencehost.exe", L"applicationframehost.exe",
@@ -803,15 +812,6 @@ bool detect_is_game_window(HWND hwnd) {
     };
     for (const wchar_t* ng : NON_GAME_EXES) {
         if (exe_name == ng) return false;
-    }
-
-    // 1. Проверка по пользовательскому списку games.txt
-    if (!full_path.empty()) {
-        for (const auto& pat : g_custom_games) {
-            if (!pat.empty() && (exe_name == pat || full_path.find(pat) != std::wstring::npos)) {
-                return true;
-            }
-        }
     }
 
     // 2. Проверка по стандартным игровым директориям лаунчеров

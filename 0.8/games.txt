@@ -1,0 +1,26 @@
+# Список игр для автоматического включения Игрового режима (G) в Умном режиме
+# Можно указывать имя процесса (.exe) или часть пути (регистр не важен, по одному в строке)
+cs2.exe
+dota2.exe
+valorant-win64-shipping.exe
+gta5.exe
+r5apex.exe
+tslgame.exe
+fortniteclient-win64-shipping.exe
+overwatch.exe
+rustclient.exe
+escapefromtarkov.exe
+eldenring.exe
+cyberpunk2077.exe
+witcher3.exe
+bg3.exe
+bg3_dx11.exe
+worldoftanks.exe
+aces.exe
+deadlock.exe
+robloxplayerbeta.exe
+
+# Редакторы кода и IDE (чтобы не мешало автопереключение при написании кода)
+code.exe
+pycharm64.exe
+pycharm.exe
