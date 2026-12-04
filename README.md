@@ -4,6 +4,8 @@
 
 **Лёгкий нативный автопереключатель раскладки клавиатуры (RU ↔ EN) для Windows на C++17**
 
+**🇷🇺 Русский** · [🇬🇧 English](README_EN.md)
+
 [![Build Windows x64](https://github.com/fanon47/switcher/actions/workflows/build.yml/badge.svg)](https://github.com/fanon47/switcher/actions/workflows/build.yml)
 [![Release](https://img.shields.io/github/v/release/fanon47/switcher?label=release&color=22a559)](https://github.com/fanon47/switcher/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6?logo=windows)](https://github.com/fanon47/switcher/releases)
@@ -106,8 +108,13 @@ g++ -std=c++17 -O3 -s -static -mwindows -Wall -Wextra -finput-charset=UTF-8 0.8/
 
 ---
 
-## Примечания и безопасность
+## Примечания, безопасность и VirusTotal
 
+- **Открытый код и чистая облачная сборка:** все релизные `.exe` компилируются напрямую на чистых серверах GitHub через [`.github/workflows/build.yml`](.github/workflows/build.yml) без сторонних модификаций.
+- **Проверка через VirusTotal и SHA-256:** каждый релиз во вкладке **[Releases](https://github.com/fanon47/switcher/releases)** содержит файл `SHA256SUMS.txt` и прямую ссылку на проверку `.exe` в **[VirusTotal](https://www.virustotal.com/)**. Проверить хеш локального файла можно командой:
+  ```powershell
+  Get-FileHash .\switcher_0_8.exe -Algorithm SHA256
+  ```
 - **Окна с правами администратора (UAC):** Windows ограничивает перехват ввода обычными процессами в elevated-окнах. При необходимости запустите `switcher_0_8.exe` от имени администратора.
 - **Античиты:** используются только штатные Win32 API (`WH_KEYBOARD_LL`, `Raw Input`, `SetWinEventHook`, `PROCESS_QUERY_LIMITED_INFORMATION`).
 

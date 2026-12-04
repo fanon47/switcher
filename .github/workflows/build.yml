@@ -29,6 +29,10 @@ jobs:
           Copy-Item 0.8/exceptions.txt, 0.8/games.txt, 0.8/switch.wav, 0.8/on.wav, 0.8/off.wav, 0.8/README.md dist/
           Compress-Archive -Path dist/* -DestinationPath Switcher-v0.8-win64.zip -Force
 
+          $exeHash = (Get-FileHash dist/switcher_0_8.exe -Algorithm SHA256).Hash.ToLower()
+          $zipHash = (Get-FileHash Switcher-v0.8-win64.zip -Algorithm SHA256).Hash.ToLower()
+          "$exeHash  switcher_0_8.exe`n$zipHash  Switcher-v0.8-win64.zip" | Set-Content -Path SHA256SUMS.txt -Encoding ASCII
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
@@ -36,6 +40,7 @@ jobs:
           path: |
             dist/switcher_0_8.exe
             Switcher-v0.8-win64.zip
+            SHA256SUMS.txt
 
       - name: Publish GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -55,8 +60,20 @@ jobs:
           }
           $notesText = ($notes -join "`n").Trim()
           if (-not $notesText) { $notesText = "Release $tag" }
-          [System.IO.File]::WriteAllText("release_notes.md", $notesText, [System.Text.Encoding]::UTF8)
 
-          gh release create $tag dist/switcher_0_8.exe Switcher-v0.8-win64.zip `
+          $exeHash = (Get-FileHash dist/switcher_0_8.exe -Algorithm SHA256).Hash.ToLower()
+          $zipHash = (Get-FileHash Switcher-v0.8-win64.zip -Algorithm SHA256).Hash.ToLower()
+          $vtLines = @(
+              "",
+              "---",
+              "",
+              "### Проверка безопасности (SHA-256 & VirusTotal)",
+              "- ``switcher_0_8.exe`` SHA-256: ``$exeHash`` — [Проверить на VirusTotal](https://www.virustotal.com/gui/file/$exeHash)",
+              "- ``Switcher-v0.8-win64.zip`` SHA-256: ``$zipHash``"
+          )
+          $fullNotes = $notesText + "`n" + ($vtLines -join "`n")
+          [System.IO.File]::WriteAllText("release_notes.md", $fullNotes, [System.Text.Encoding]::UTF8)
+
+          gh release create $tag dist/switcher_0_8.exe Switcher-v0.8-win64.zip SHA256SUMS.txt `
             --title "Switcher $tag" `
             --notes-file release_notes.md
