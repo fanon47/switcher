@@ -40,12 +40,25 @@
 
 ## Быстрый старт
 
-1. Скачайте готовый архив из раздела **[Releases](https://github.com/fanon47/switcher/releases)** (или соберите из исходников — см. ниже).
+### Windows
+1. Скачайте `Switcher-v0.8.1-win64.zip` (или `switcher_0_8.exe`) из раздела **[Releases](https://github.com/fanon47/switcher/releases)**.
 2. Распакуйте и запустите `switcher_0_8.exe` *(если у вас работала старая версия, `0.8` заменит её автоматически)*.
-3. В системном трее появится значок:
-   - 🟢 **`S`** — автопереключение активно;
-   - 🟠 **`G`** — активен Игровой режим.
-4. **Правый клик** по значку открывает компактное меню настроек.
+3. В системном трее появится значок: 🟢 **`S`** (автопереключение) или 🟠 **`G`** (игровой режим). **Правый клик** открывает компактное меню настроек.
+
+### macOS (Apple Silicon M1–M4 и Intel)
+1. Скачайте **`Switcher-v0.8.1-macos-universal.zip`** из раздела **[Releases](https://github.com/fanon47/switcher/releases)** и распакуйте.
+2. Перетащите **`Switcher.app`** в папку **`/Applications` («Программы»)**.
+3. **Если macOS пишет «Не удаётся открыть» или «Приложение повреждено»** *(стандартный карантин Gatekeeper для неподписанных open-source сборок)* — выполните в Терминале одну команду:
+   ```bash
+   xattr -cr /Applications/Switcher.app
+   ```
+4. Запустите **`Switcher.app`**. В верхней строке меню (Menu Bar) появится значок 🟢 **`S`** / 🟠 **`G`**.
+5. При первом запуске выдайте разрешение в открывшемся окне:
+   **Системные настройки → Конфиденциальность и безопасность → Универсальный доступ (Accessibility)** → включите переключатель напротив **Switcher**.
+   *(Перезапускать программу не нужно — она активируется сама через пару секунд.)*
+6. Файлы настроек и словарей на Mac хранятся в `~/Library/Application Support/Switcher/` — открыть их можно прямо из меню: **Списки → Открыть папку настроек**.
+
+*(На MacBook, где клавиша `F8` по умолчанию работает как медиа-кнопка, для хоткеев с `F8` зажимайте `Fn + F8`, либо пользуйтесь `2xShift` и меню в строке меню.)*
 
 ---
 
@@ -93,14 +106,19 @@ switcher/
 
 ## Сборка из исходников
 
-Требуется **MinGW-w64 (`g++` с поддержкой C++17)** — например, из CodeBlocks, MSYS2 или WinLibs.
+### Windows (MinGW-w64 `g++` с C++17)
+- **В один клик:** запустите [`0.8/build.bat`](0.8/build.bat) — скрипт сам найдёт `g++.exe` и соберёт статический `switcher_0_8.exe`.
+- **Вручную из терминала:**
+  ```powershell
+  g++ -std=c++17 -O3 -s -static -mwindows -Wall -Wextra -finput-charset=UTF-8 0.8/switcher_0_8.cpp -o switcher_0_8.exe -lgdi32 -luser32 -lshell32 -ladvapi32
+  ```
 
-**Вариант 1 — в один клик:**
-Запустите [`0.8/build.bat`](0.8/build.bat) — скрипт сам найдёт `g++.exe` и соберёт статический `switcher_0_8.exe`.
-
-**Вариант 2 — вручную из терминала:**
-```powershell
-g++ -std=c++17 -O3 -s -static -mwindows -Wall -Wextra -finput-charset=UTF-8 0.8/switcher_0_8.cpp -o switcher_0_8.exe -lgdi32 -luser32 -lshell32 -ladvapi32
+### macOS (Xcode Command Line Tools: `xcode-select --install`)
+```bash
+cd macos_ver
+chmod +x build_macos.sh
+./build_macos.sh        # соберёт Universal Binary dist/Switcher.app
+./build_macos.sh test   # прогонит 47 модульных тестов ядра
 ```
 
 ---

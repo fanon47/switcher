@@ -40,12 +40,21 @@
 
 ## Quick Start
 
-1. Download the latest archive from **[Releases](https://github.com/fanon47/switcher/releases)** (or build from source below).
+### Windows
+1. Download `Switcher-v0.8.1-win64.zip` (or `switcher_0_8.exe`) from **[Releases](https://github.com/fanon47/switcher/releases)**.
 2. Extract and run `switcher_0_8.exe`.
-3. Look for the tray icon:
-   - 🟢 **`S`** — Auto-switch active
-   - 🟠 **`G`** — Game Mode active
-4. **Right-click** the tray icon to configure modes, audio, lists, and autostart.
+3. Look for the tray icon: 🟢 **`S`** (Auto-switch) or 🟠 **`G`** (Game Mode). **Right-click** to configure modes, audio, lists, and autostart.
+
+### macOS (Apple Silicon M1–M4 & Intel)
+1. Download **`Switcher-v0.8.1-macos-universal.zip`** from **[Releases](https://github.com/fanon47/switcher/releases)** and unzip it.
+2. Move **`Switcher.app`** into **`/Applications`**.
+3. **If macOS shows a Gatekeeper warning** *(unsigned open-source app downloaded from the web)*, remove the quarantine attribute once in Terminal:
+   ```bash
+   xattr -cr /Applications/Switcher.app
+   ```
+4. Launch **`Switcher.app`**. The 🟢 **`S`** / 🟠 **`G`** badge will appear in the top Menu Bar.
+5. On first launch, grant permission in **System Settings → Privacy & Security → Accessibility** → enable **Switcher** *(activates automatically without restarting)*.
+6. Config files on macOS are stored in `~/Library/Application Support/Switcher/` (accessible via **Списки → Открыть папку настроек**).
 
 ---
 
@@ -64,13 +73,20 @@
 
 ## Building from Source
 
-Requires **MinGW-w64 (`g++` with C++17)**.
-
+### Windows (MinGW-w64 `g++` with C++17)
 - **One-click:** run [`0.8/build.bat`](0.8/build.bat)
 - **CLI:**
   ```powershell
   g++ -std=c++17 -O3 -s -static -mwindows -Wall -Wextra -finput-charset=UTF-8 0.8/switcher_0_8.cpp -o switcher_0_8.exe -lgdi32 -luser32 -lshell32 -ladvapi32
   ```
+
+### macOS (Xcode Command Line Tools: `xcode-select --install`)
+```bash
+cd macos_ver
+chmod +x build_macos.sh
+./build_macos.sh        # builds Universal Binary dist/Switcher.app
+./build_macos.sh test   # runs 47 core unit tests
+```
 
 ---
 
