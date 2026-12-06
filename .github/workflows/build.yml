@@ -104,9 +104,14 @@ jobs:
           $notesText = ($notes -join "`n").Trim()
           if (-not $notesText) { $notesText = "Release $tag" }
 
-          $winExe = "release-assets/Switcher-win64/switcher_0_8.exe"
-          $winZip = "release-assets/Switcher-win64/Switcher-win64.zip"
-          $macZip = "release-assets/Switcher-macos-universal/Switcher-macos-universal.zip"
+          $winExe = (Get-ChildItem -Path release-assets -Recurse -Filter "switcher_0_8.exe" | Select-Object -First 1).FullName
+          $winZip = (Get-ChildItem -Path release-assets -Recurse -Filter "Switcher-win64.zip" | Select-Object -First 1).FullName
+          $macZip = (Get-ChildItem -Path release-assets -Recurse -Filter "Switcher-macos-universal.zip" | Select-Object -First 1).FullName
+
+          if (-not $winExe -or -not $winZip -or -not $macZip) {
+              Get-ChildItem -Path release-assets -Recurse | Select-Object FullName
+              throw "Missing release asset(s)!"
+          }
 
           $winZipNamed = "Switcher-$tag-win64.zip"
           $macZipNamed = "Switcher-$tag-macos-universal.zip"
