@@ -1,4 +1,4 @@
-name: Build Windows x64
+name: Build Windows & macOS
 
 on:
   push:
@@ -12,7 +12,8 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  build-windows:
+    name: Build Windows x64
     runs-on: windows-latest
 
     steps:
@@ -23,27 +24,69 @@ jobs:
         shell: pwsh
         run: |
           g++ --version
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          New-Item -ItemType Directory -Force -Path dist-win | Out-Null
           g++ -std=c++17 -O3 -s -static -mwindows -Wall -Wextra -finput-charset=UTF-8 `
-            0.8/switcher_0_8.cpp -o dist/switcher_0_8.exe -lgdi32 -luser32 -lshell32 -ladvapi32
-          Copy-Item 0.8/exceptions.txt, 0.8/games.txt, 0.8/switch.wav, 0.8/on.wav, 0.8/off.wav, 0.8/README.md dist/
-          Compress-Archive -Path dist/* -DestinationPath Switcher-v0.8-win64.zip -Force
+            0.8/switcher_0_8.cpp -o dist-win/switcher_0_8.exe -lgdi32 -luser32 -lshell32 -ladvapi32
+          Copy-Item 0.8/exceptions.txt, 0.8/games.txt, 0.8/switch.wav, 0.8/on.wav, 0.8/off.wav, 0.8/README.md dist-win/
+          Compress-Archive -Path dist-win/* -DestinationPath Switcher-win64.zip -Force
 
-          $exeHash = (Get-FileHash dist/switcher_0_8.exe -Algorithm SHA256).Hash.ToLower()
-          $zipHash = (Get-FileHash Switcher-v0.8-win64.zip -Algorithm SHA256).Hash.ToLower()
-          "$exeHash  switcher_0_8.exe`n$zipHash  Switcher-v0.8-win64.zip" | Set-Content -Path SHA256SUMS.txt -Encoding ASCII
+          $exeHash = (Get-FileHash dist-win/switcher_0_8.exe -Algorithm SHA256).Hash.ToLower()
+          $zipHash = (Get-FileHash Switcher-win64.zip -Algorithm SHA256).Hash.ToLower()
+          "$exeHash  switcher_0_8.exe`n$zipHash  Switcher-win64.zip" | Set-Content -Path SHA256SUMS-win.txt -Encoding ASCII
 
-      - name: Upload build artifact
+      - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Switcher-v0.8-win64
+          name: Switcher-win64
           path: |
-            dist/switcher_0_8.exe
-            Switcher-v0.8-win64.zip
-            SHA256SUMS.txt
+            dist-win/switcher_0_8.exe
+            Switcher-win64.zip
+            SHA256SUMS-win.txt
 
-      - name: Publish GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/v')
+  build-macos:
+    name: Build macOS Universal
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run core unit tests
+        run: |
+          chmod +x macos_ver/build_macos.sh
+          ./macos_ver/build_macos.sh test
+
+      - name: Build Switcher.app (Universal arm64 + x86_64)
+        run: |
+          ./macos_ver/build_macos.sh
+          ls -lh macos_ver/dist/
+          shasum -a 256 macos_ver/dist/Switcher-macos-universal.zip | awk '{print $1 "  Switcher-macos-universal.zip"}' > SHA256SUMS-macos.txt
+          cat SHA256SUMS-macos.txt
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Switcher-macos-universal
+          path: |
+            macos_ver/dist/Switcher-macos-universal.zip
+            SHA256SUMS-macos.txt
+
+  release:
+    name: Publish Multi-Platform Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ build-windows, build-macos ]
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Publish GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -61,19 +104,37 @@ jobs:
           $notesText = ($notes -join "`n").Trim()
           if (-not $notesText) { $notesText = "Release $tag" }
 
-          $exeHash = (Get-FileHash dist/switcher_0_8.exe -Algorithm SHA256).Hash.ToLower()
-          $zipHash = (Get-FileHash Switcher-v0.8-win64.zip -Algorithm SHA256).Hash.ToLower()
+          $winExe = "release-assets/Switcher-win64/switcher_0_8.exe"
+          $winZip = "release-assets/Switcher-win64/Switcher-win64.zip"
+          $macZip = "release-assets/Switcher-macos-universal/Switcher-macos-universal.zip"
+
+          $winZipNamed = "Switcher-$tag-win64.zip"
+          $macZipNamed = "Switcher-$tag-macos-universal.zip"
+          Copy-Item $winZip $winZipNamed -Force
+          Copy-Item $macZip $macZipNamed -Force
+
+          $exeHash    = (Get-FileHash $winExe      -Algorithm SHA256).Hash.ToLower()
+          $winZipHash = (Get-FileHash $winZipNamed -Algorithm SHA256).Hash.ToLower()
+          $macZipHash = (Get-FileHash $macZipNamed -Algorithm SHA256).Hash.ToLower()
+
+          @(
+              "$exeHash  switcher_0_8.exe",
+              "$winZipHash  $winZipNamed",
+              "$macZipHash  $macZipNamed"
+          ) | Set-Content -Path SHA256SUMS.txt -Encoding ASCII
+
           $vtLines = @(
               "",
               "---",
               "",
               "### Проверка безопасности (SHA-256 & VirusTotal)",
-              "- ``switcher_0_8.exe`` SHA-256: ``$exeHash`` — [Проверить на VirusTotal](https://www.virustotal.com/gui/file/$exeHash)",
-              "- ``Switcher-v0.8-win64.zip`` SHA-256: ``$zipHash``"
+              "- ``switcher_0_8.exe`` (Windows x64) SHA-256: ``$exeHash`` — [Проверить на VirusTotal](https://www.virustotal.com/gui/file/$exeHash)",
+              "- ``$winZipNamed`` SHA-256: ``$winZipHash``",
+              "- ``$macZipNamed`` (macOS Apple Silicon + Intel) SHA-256: ``$macZipHash``"
           )
           $fullNotes = $notesText + "`n" + ($vtLines -join "`n")
           [System.IO.File]::WriteAllText("release_notes.md", $fullNotes, [System.Text.Encoding]::UTF8)
 
-          gh release create $tag dist/switcher_0_8.exe Switcher-v0.8-win64.zip SHA256SUMS.txt `
+          gh release create $tag $winExe $winZipNamed $macZipNamed SHA256SUMS.txt `
             --title "Switcher $tag" `
             --notes-file release_notes.md

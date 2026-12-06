@@ -2,13 +2,13 @@
 
 # Switcher
 
-**Лёгкий нативный автопереключатель раскладки клавиатуры (RU ↔ EN) для Windows на C++17**
+**Лёгкий нативный автопереключатель раскладки клавиатуры (RU ↔ EN) для Windows и macOS на C++17**
 
 **🇷🇺 Русский** · [🇬🇧 English](README_EN.md)
 
-[![Build Windows x64](https://github.com/fanon47/switcher/actions/workflows/build.yml/badge.svg)](https://github.com/fanon47/switcher/actions/workflows/build.yml)
+[![Build Windows & macOS](https://github.com/fanon47/switcher/actions/workflows/build.yml/badge.svg)](https://github.com/fanon47/switcher/actions/workflows/build.yml)
 [![Release](https://img.shields.io/github/v/release/fanon47/switcher?label=release&color=22a559)](https://github.com/fanon47/switcher/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6?logo=windows)](https://github.com/fanon47/switcher/releases)
+[![Platforms](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Universal-0078D6)](https://github.com/fanon47/switcher/releases)
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus)](0.8/switcher_0_8.cpp)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -66,19 +66,27 @@
 
 ```text
 switcher/
-├── .github/workflows/build.yml   # CI: автосборка Windows x64 и автопубликация Releases
-├── 0.8/                          # Актуальная версия (v0.8)
+├── .github/workflows/build.yml   # CI: автосборка Windows x64 + macOS Universal и публикация Releases
+├── 0.8/                          # Актуальная Windows-версия (v0.8)
 │   ├── switcher_0_8.cpp          # Исходный код (C++17, Win32 API)
 │   ├── build.bat                 # Скрипт локальной сборки (MinGW-w64)
 │   ├── exceptions.txt            # Словарь исключений (RU / EN)
 │   ├── games.txt                 # Список игр и IDE для Умного режима
 │   ├── switch.wav / on.wav / off.wav
-│   └── README.md                 # Описание версии 0.8
-├── 0.7/                          # Архив версии v0.7
-├── 0.6/                          # Архив версии v0.6
+│   └── README.md
+├── macos_ver/                    # Нативная macOS-версия (Apple Silicon + Intel)
+│   ├── core/                     # Кроссплатформенное ядро C++17
+│   ├── macos/                    # Objective-C++ слой (CGEventTap, TIS, NSStatusBar, LaunchAgent)
+│   ├── resources/                # Словари и звуки для macOS
+│   ├── tests/                    # 47 модульных тестов ядра
+│   ├── build_macos.sh            # Скрипт сборки Universal Binary Switcher.app
+│   └── README.md                 # Инструкция по установке и правам Accessibility
+├── 0.7/                          # Архив Windows-версии v0.7
+├── 0.6/                          # Архив Windows-версии v0.6
 ├── CHANGELOG.md                  # Полная история изменений
 ├── LICENSE                       # Лицензия MIT
-└── README.md
+├── README.md
+└── README_EN.md
 ```
 
 ---

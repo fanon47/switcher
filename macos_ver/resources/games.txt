@@ -1,0 +1,19 @@
+# Switcher (macOS): приложения, в которых Умный режим включает Игровой режим (G)
+# По одному в строке, регистр не важен. Поддерживаются:
+#   bundle id приложения            -> com.microsoft.VSCode
+#   имя приложения или исполняемого -> pycharm, Dota 2
+#   часть пути (обязательно с /)    -> /steamapps/common/
+# Узнать bundle id: osascript -e 'id of app "Visual Studio Code"'
+
+# Редакторы кода и IDE
+com.microsoft.vscode
+com.jetbrains.pycharm
+com.jetbrains.pycharm.ce
+
+# Игры (большинство игр определяется автоматически по категории App Store и папкам Steam/Epic)
+com.roblox.robloxplayer
+dota2
+league of legends
+world of warcraft
+hearthstone
+minecraft

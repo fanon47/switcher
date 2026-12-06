@@ -2,6 +2,14 @@
 
 Все заметные изменения проекта **Switcher** документируются в этом файле.
 
+## [0.8.1] — 2026-12-06
+
+### Добавлено
+- **Нативная версия для macOS (`macos_ver/`):** Universal Binary (`Apple Silicon arm64 + Intel x86_64`) на общем кроссплатформенном ядре C++17 (`core/`) и Objective-C++ слое (`CGEventTap`, `Carbon TIS`, `NSStatusBar`, `NSWorkspace`, `AVAudioPlayer`, `LaunchAgent`).
+- **Поддержка обеих русских раскладок Mac:** динамическое чтение «Русская — ПК» и «Русская (Apple)» через `UCKeyTranslate`.
+- **47 модульных тестов ядра (`macos_ver/tests/core_tests.cpp`)**, запускаемых автоматически в CI.
+- **Кроссплатформенный GitHub Actions CI:** одновременная сборка и публикация релизов для **Windows x64** и **macOS Universal** с общим `SHA256SUMS.txt` и проверкой VirusTotal.
+
 ## [0.8] — 2026-12-04
 
 ### Добавлено

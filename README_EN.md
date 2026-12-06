@@ -2,13 +2,13 @@
 
 # Switcher
 
-**Lightweight native C++17 keyboard layout auto-switcher (RU ↔ EN) for Windows**
+**Lightweight native C++17 keyboard layout auto-switcher (RU ↔ EN) for Windows & macOS**
 
 [🇷🇺 Русский](README.md) · **🇬🇧 English**
 
-[![Build Windows x64](https://github.com/fanon47/switcher/actions/workflows/build.yml/badge.svg)](https://github.com/fanon47/switcher/actions/workflows/build.yml)
+[![Build Windows & macOS](https://github.com/fanon47/switcher/actions/workflows/build.yml/badge.svg)](https://github.com/fanon47/switcher/actions/workflows/build.yml)
 [![Release](https://img.shields.io/github/v/release/fanon47/switcher?label=release&color=22a559)](https://github.com/fanon47/switcher/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6?logo=windows)](https://github.com/fanon47/switcher/releases)
+[![Platforms](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Universal-0078D6)](https://github.com/fanon47/switcher/releases)
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus)](0.8/switcher_0_8.cpp)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
