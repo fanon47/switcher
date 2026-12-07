@@ -310,8 +310,29 @@ std::string default_games_text_macos() {
            "\n"
            "# Редакторы кода и IDE\n"
            "com.microsoft.vscode\n"
+           "com.microsoft.vscodeinsiders\n"
+           "com.jetbrains.intellij\n"
+           "com.jetbrains.intellij.ce\n"
            "com.jetbrains.pycharm\n"
            "com.jetbrains.pycharm.ce\n"
+           "com.todesktop.230313mzl4w4u92\n"
+           "cursor\n"
+           "com.microsoft.visual-studio\n"
+           "visual studio\n"
+           "com.sublimetext.4\n"
+           "com.sublimetext.3\n"
+           "com.sublimetext.2\n"
+           "sublime text\n"
+           "nvim\n"
+           "neovim\n"
+           "com.neovide.neovide\n"
+           "com.qvacua.vimr\n"
+           "com.jetbrains.webstorm\n"
+           "dev.zed.zed\n"
+           "dev.zed.zed-preview\n"
+           "zed\n"
+           "notepad++\n"
+           "notepad++.exe\n"
            "\n"
            "# Игры (большинство игр определяется автоматически по категории App Store и папкам Steam/Epic)\n"
            "com.roblox.robloxplayer\n"
@@ -381,7 +402,7 @@ const AnalysisTables& tables() {
             r.bad_ru_bigram[static_cast<unsigned char>(bg[0])][static_cast<unsigned char>(bg[1])] = true;
 
         static const char* BAD_EN_TRIGRAMS_RAW[] = {
-            "ghb","ght","ghj","ghf","plh","xnj","rfr","tcn","tot","lkz","bkb","ytn","cnh",
+            "ghb","ghj","ghf","plh","xnj","rfr","tcn","tot","lkz","bkb","ytn","cnh",
             "djn","nfr","vjq","ndj","cdj","gjl","yfl","rnj","ult","rju","njr","plt","cnf",
             "njk","lfk","ckj","ljk","vju","gkj","crj"
         };
@@ -648,6 +669,8 @@ void Engine::reset_shift_detector() {
 }
 
 void Engine::reset_buffers() {
+    pending_.active = false;
+    pending_.seq.clear();
     word_.clear();
     last_word_.clear();
     sentence_.clear();
@@ -683,6 +706,7 @@ void Engine::do_switch_layout(bool to_ru) {
     expect_layout_active_ = true;
     expect_layout_ru_ = to_ru;
     layout_switch_tick_ = platform_->now_ms();
+    last_tick_ = layout_switch_tick_;
 }
 
 void Engine::replace_now(const ReplaceJob& job) {
@@ -733,13 +757,26 @@ bool Engine::should_auto_switch(const std::vector<TypedKey>& word, bool is_ru) c
         const TypedKey& last = word.back();
         if (last.shift && !last.def->en_is_letter) return false;
 
-        for (char c : s)
-            if (c == '[' || c == ']' || c == ';' || c == '`') return true;
+        for (size_t i = 0; i < s.size(); ++i) {
+            const char c = s[i];
+            if (c == '[' || c == ']' || c == ';') return true;
+            if (c == '`') {
+                // В раскладке «Русская (Apple)» клавиша «ё» — это обратный слэш '\':
+                // не срабатываем на escape-последовательности вроде \n, \t (длина 2) и на конце валидного EN-слова (dir\)
+                if (word[i].def->en_low == u'\\') {
+                    if (s.size() == 2 && i == 0) continue;
+                    if (i + 1 == s.size() && i > 0 && is_plausible_en(s.substr(0, i))) continue;
+                }
+                return true;
+            }
+        }
         if (s[0] == '\'' || s[0] == ',') return true;
 
         if (s.size() >= 3) {
-            for (size_t i = 1; i < s.size(); ++i)
-                if (s[i] == ',' || s[i] == '\'' || s[i] == '.') return true;
+            for (size_t i = 1; i + 1 < s.size(); ++i)
+                if (s[i] == '.' || s[i] == ',') return true;
+            // Запятая или апостроф в конце слова — это русская «б»/«э», только если префикс не похож на EN-слово
+            if ((s.back() == ',' || s.back() == '\'') && !is_plausible_en(s.substr(0, s.size() - 1))) return true;
             for (size_t i = 0; i + 1 < s.size(); ++i)
                 if (is_bad_en_bigram(s[i], s[i + 1])) return true;
             for (size_t i = 0; i + 2 < s.size(); ++i)
@@ -894,13 +931,17 @@ bool Engine::handle_key(const KeyEvent& ev) {
             const bool block_single_after_en = (word_.size() == 1 && has_sentence_lang_history_ && prev_word_was_en_);
             const auto& t = tables();
 
-            if (!word_is_ru_ && !single_upper && !block_single_after_en && t.ru_short_words.count(s) &&
+            const bool is_known_ru = (t.ru_short_words.count(s) || ru_exc_exact_.count(s));
+            const bool is_known_en = (t.en_short_words.count(s) ||
+                                      (s.size() >= 3 && en_exc_exact_.count(s) && !is_plausible_ru(s)));
+
+            if (!word_is_ru_ && !single_upper && !block_single_after_en && is_known_ru &&
                 !en_exc_exact_.count(s)) {
                 word_is_ru_ = sentence_is_ru_ = true;
                 schedule_replace(word_, true, 0, true);
                 play(SOUND_SWITCH);
                 switched = true;
-            } else if (word_is_ru_ && t.en_short_words.count(s) && !ru_exc_exact_.count(s)) {
+            } else if (word_is_ru_ && is_known_en && !ru_exc_exact_.count(s)) {
                 word_is_ru_ = sentence_is_ru_ = false;
                 schedule_replace(word_, false, 0, true);
                 play(SOUND_SWITCH);
@@ -954,8 +995,8 @@ bool Engine::handle_key(const KeyEvent& ev) {
 
     // Цифры и знаки: сохраняем во фразе, но не ломаем токены вроде cs2 / utf-8 / snake_case
     if (!kd->is_word_key) {
+        last_word_.clear();
         if ((!ev.shift && kd->id >= '0' && kd->id <= '9') || kd->id == '-') {
-            last_word_.clear();
             word_.push_back(tk);
             ignore_current_ = true;
         } else {
@@ -965,12 +1006,42 @@ bool Engine::handle_key(const KeyEvent& ev) {
         return retype_if_layout_lagging(tk, sys_ru);
     }
 
-    // Точка/слэш в начале команды (/tp) или внутри URL/пути (site.com)
-    if ((!word_is_ru_ && (kd->id == '.' || kd->id == '/')) || (word_is_ru_ && kd->id == '/')) {
-        const bool slash_cmd = (!word_is_ru_ && kd->id == '/' && word_.empty());
+    // Слэш в начале команды (/tp) или пути (a/b)
+    if (kd->id == '/') {
+        const bool slash_cmd = (!word_is_ru_ && word_.empty());
+        last_word_.clear();
         word_.clear();
         ignore_current_ = slash_cmd;
         return retype_if_layout_lagging(tk, sys_ru);
+    }
+
+    // Точка после английского слова/исключения (site.com, index.html, hello.) — разделитель,
+    // а внутри русского слова без гласных EN (люблю = k.,k., люди = k.lb, ключ = rk.x) — буква «ю».
+    if (!word_is_ru_ && kd->id == '.') {
+        if (!word_.empty()) {
+            const std::string cur = extract_ids(word_);
+            if (ev.shift || is_plausible_en(cur) || en_exc_exact_.count(cur)) {
+                last_word_.clear();
+                word_.clear();
+                ignore_current_ = true;
+                return retype_if_layout_lagging(tk, sys_ru);
+            }
+        } else if (ev.shift) {
+            last_word_.clear();
+            word_.clear();
+            ignore_current_ = false;
+            return retype_if_layout_lagging(tk, sys_ru);
+        }
+    }
+
+    // В раскладке «Русская (Apple)» клавиша '\' соответствует «ё»: после валидного EN-слова (dir\file) это разделитель пути
+    if (!word_is_ru_ && kd->en_low == u'\\' && !word_.empty()) {
+        const std::string cur = extract_ids(word_);
+        if (ev.shift || is_plausible_en(cur) || en_exc_exact_.count(cur)) {
+            word_.clear();
+            ignore_current_ = true;
+            return retype_if_layout_lagging(tk, sys_ru);
+        }
     }
 
     last_word_.clear();
@@ -1204,8 +1275,8 @@ std::u16string Engine::convert_text(const std::u16string& text, bool current_ru,
 }
 
 void Engine::on_selection_converted(bool to_ru) {
-    do_switch_layout(to_ru);
     reset_buffers();
+    do_switch_layout(to_ru);
     play(SOUND_SWITCH);
 }
 

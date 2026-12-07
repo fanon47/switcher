@@ -13,10 +13,10 @@ if not errorlevel 1 (
     )
 )
 
-if exist "C:\Program Files\CodeBlocks\MinGW\bin\g++.exe" set "GPP=C:\Program Files\CodeBlocks\MinGW\bin\g++.exe" & goto :compile
-if exist "C:\msys64\ucrt64\bin\g++.exe" set "GPP=C:\msys64\ucrt64\bin\g++.exe" & goto :compile
-if exist "C:\msys64\mingw64\bin\g++.exe" set "GPP=C:\msys64\mingw64\bin\g++.exe" & goto :compile
-if exist "C:\mingw64\bin\g++.exe" set "GPP=C:\mingw64\bin\g++.exe" & goto :compile
+if exist "C:\Program Files\CodeBlocks\MinGW\bin\g++.exe" (set "GPP=C:\Program Files\CodeBlocks\MinGW\bin\g++.exe" & goto :compile)
+if exist "C:\msys64\ucrt64\bin\g++.exe" (set "GPP=C:\msys64\ucrt64\bin\g++.exe" & goto :compile)
+if exist "C:\msys64\mingw64\bin\g++.exe" (set "GPP=C:\msys64\mingw64\bin\g++.exe" & goto :compile)
+if exist "C:\mingw64\bin\g++.exe" (set "GPP=C:\mingw64\bin\g++.exe" & goto :compile)
 
 echo [ERROR] g++.exe compiler not found!
 exit /b 1

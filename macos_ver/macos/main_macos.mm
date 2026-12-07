@@ -149,6 +149,7 @@ TISInputSourceRef copy_preferred_input_source(bool want_ru, bool allow_non_insta
     if (!list) return nullptr;
 
     TISInputSourceRef best = nullptr;
+    bool bestHasLayout = false;
     CFIndex count = CFArrayGetCount(list);
     NSString* targetLang = want_ru ? @"ru" : @"en";
 
@@ -161,12 +162,15 @@ TISInputSourceRef copy_preferred_input_source(bool want_ru, bool allow_non_insta
 
         // Предпочитаем стандартные раскладки с таблицей UCKeyLayout
         CFDataRef layoutData = static_cast<CFDataRef>(TISGetInputSourceProperty(cand, kTISPropertyUnicodeKeyLayoutData));
-        if (!best) {
+        if (!best || (!bestHasLayout && layoutData != nullptr)) {
+            if (best) CFRelease(best);
             best = static_cast<TISInputSourceRef>(const_cast<void*>(CFRetain(cand)));
-        } else if (layoutData != nullptr) {
+            bestHasLayout = (layoutData != nullptr);
+        }
+        if (layoutData != nullptr) {
             if ((!want_ru && ([srcId hasSuffix:@".ABC"] || [srcId hasSuffix:@".US"])) ||
                 (want_ru && ([srcId hasSuffix:@".RussianWin"] || [srcId hasSuffix:@".Russian"]))) {
-                CFRelease(best);
+                if (best) CFRelease(best);
                 best = static_cast<TISInputSourceRef>(const_cast<void*>(CFRetain(cand)));
                 break;
             }
@@ -392,8 +396,13 @@ public:
     AVAudioPlayer* mem_off_player = nil;
     AVAudioPlayer* custom_player = nil;
 
-    std::atomic<bool> sel_busy{false};
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+    std::shared_ptr<std::atomic<bool>> sel_busy = std::make_shared<std::atomic<bool>>(false);
     sw::Engine* engine = nullptr;
+
+    ~MacPlatform() override {
+        alive->store(false);
+    }
 
     void init_audio() {
         auto make_player = [](sw::SoundEvent ev) -> AVAudioPlayer* {
@@ -470,6 +479,11 @@ public:
                    text[pos + chunk] != u'\r' && text[pos + chunk] != u'\n') {
                 ++chunk;
             }
+            // Не разрываем суррогатную пару UTF-16 (эмодзи и т.п.) на границе порции
+            if (chunk > 1 && pos + chunk < text.size() &&
+                text[pos + chunk - 1] >= 0xD800 && text[pos + chunk - 1] <= 0xDBFF) {
+                --chunk;
+            }
             CGEventRef dn = CGEventCreateKeyboardEvent(src, 0, true);
             CGEventRef up = CGEventCreateKeyboardEvent(src, 0, false);
             if (dn && up) {
@@ -499,20 +513,23 @@ public:
     }
 
     void play_sound(sw::SoundEvent ev, int sound_mode) override {
-        dispatch_async(dispatch_get_main_queue(), [this, ev, sound_mode]() {
+        auto aliveFlag = alive;
+        MacPlatform* selfPlat = this;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!aliveFlag->load()) return;
             if (sound_mode == sw::SOUND_MODE_BUILTIN || sound_mode == sw::SOUND_MODE_MODES_ONLY) {
-                play_builtin(ev);
+                selfPlat->play_builtin(ev);
                 return;
             }
             if (sound_mode == sw::SOUND_MODE_CUSTOM) {
-                const std::string& p = (ev == sw::SOUND_SWITCH) ? cust_switch_wav
-                                     : (ev == sw::SOUND_ON ? cust_on_wav : cust_off_wav);
+                const std::string& p = (ev == sw::SOUND_SWITCH) ? selfPlat->cust_switch_wav
+                                     : (ev == sw::SOUND_ON ? selfPlat->cust_on_wav : selfPlat->cust_off_wav);
                 NSURL* url = [NSURL fileURLWithPath:utf8_to_ns(p)];
                 NSError* err = nil;
                 AVAudioPlayer* player = [[AVAudioPlayer alloc] initWithContentsOfURL:url error:&err];
                 if (player) {
-                    custom_player = player;
-                    [custom_player play];
+                    selfPlat->custom_player = player;
+                    [selfPlat->custom_player play];
                     return;
                 }
             } else if (sound_mode == sw::SOUND_MODE_SYSTEM) {
@@ -525,28 +542,75 @@ public:
                     return;
                 }
             }
-            play_builtin(ev);
+            selfPlat->play_builtin(ev);
         });
     }
 
     void schedule_flush() override {
-        dispatch_async(dispatch_get_main_queue(), [this]() {
-            if (engine) engine->flush_pending();
+        auto aliveFlag = alive;
+        MacPlatform* selfPlat = this;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (aliveFlag->load() && selfPlat->engine) selfPlat->engine->flush_pending();
         });
+    }
+
+    static NSArray<NSDictionary<NSPasteboardType, NSData*>*>* snapshot_pasteboard(NSPasteboard* pb) {
+        NSMutableArray<NSDictionary<NSPasteboardType, NSData*>*>* saved = [NSMutableArray array];
+        for (NSPasteboardItem* item in pb.pasteboardItems) {
+            NSMutableDictionary<NSPasteboardType, NSData*>* dict = [NSMutableDictionary dictionary];
+            for (NSPasteboardType t in item.types) {
+                NSData* data = [item dataForType:t];
+                if (data) dict[t] = [data copy];
+            }
+            if (dict.count > 0) [saved addObject:dict];
+        }
+        return saved;
+    }
+
+    static void restore_pasteboard(NSPasteboard* pb,
+                                   NSArray<NSDictionary<NSPasteboardType, NSData*>*>* saved,
+                                   NSInteger expectedSeq) {
+        if (!saved || pb.changeCount != expectedSeq) return;
+        [pb clearContents];
+        if (saved.count == 0) return;
+        NSMutableArray<NSPasteboardItem*>* items = [NSMutableArray arrayWithCapacity:saved.count];
+        for (NSDictionary<NSPasteboardType, NSData*>* dict in saved) {
+            NSPasteboardItem* item = [[NSPasteboardItem alloc] init];
+            for (NSPasteboardType t in dict) {
+                [item setData:dict[t] forType:t];
+            }
+            [items addObject:item];
+        }
+        [pb writeObjects:items];
     }
 
     void convert_selection() override {
         bool expected = false;
-        if (!sel_busy.compare_exchange_strong(expected, true)) return;
+        if (!sel_busy->compare_exchange_strong(expected, true)) return;
 
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), [this]() {
-            __block NSString* oldText = nil;
+        auto aliveFlag = alive;
+        auto busyFlag = sel_busy;
+        MacPlatform* selfPlat = this;
+        __weak SwitcherController* weakCtrl = controller;
+
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+            if (!aliveFlag->load()) {
+                busyFlag->store(false);
+                return;
+            }
+            __block NSArray<NSDictionary<NSPasteboardType, NSData*>*>* savedClip = nil;
             __block NSInteger seqBefore = 0;
             dispatch_sync(dispatch_get_main_queue(), ^{
+                if (!aliveFlag->load() || !weakCtrl) return;
                 NSPasteboard* pb = [NSPasteboard generalPasteboard];
                 seqBefore = pb.changeCount;
-                oldText = [pb stringForType:NSPasteboardTypeString];
+                savedClip = snapshot_pasteboard(pb);
             });
+
+            if (!aliveFlag->load()) {
+                busyFlag->store(false);
+                return;
+            }
 
             // Отправляем Cmd+C для копирования выделенного фрагмента
             CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStatePrivate);
@@ -556,50 +620,55 @@ public:
             __block bool changed = false;
             for (int i = 0; i < 25; ++i) {
                 usleep(10 * 1000);
+                if (!aliveFlag->load()) break;
                 dispatch_sync(dispatch_get_main_queue(), ^{
+                    if (!aliveFlag->load() || !weakCtrl) return;
                     if ([NSPasteboard generalPasteboard].changeCount != seqBefore) changed = true;
                 });
                 if (changed) break;
             }
 
-            if (changed) {
+            if (changed && aliveFlag->load()) {
                 dispatch_sync(dispatch_get_main_queue(), ^{
+                    if (!aliveFlag->load() || !weakCtrl || !selfPlat->engine) return;
                     NSPasteboard* pb = [NSPasteboard generalPasteboard];
+                    NSInteger seqAfterCopy = pb.changeCount;
                     NSString* sel = [pb stringForType:NSPasteboardTypeString];
-                    if (sel && sel.length > 0 && engine) {
+                    if (sel && sel.length > 0) {
                         bool to_ru = false;
-                        std::u16string conv = engine->convert_text(ns_to_u16(sel), is_ru_layout_active(), to_ru);
-                        if (conv.size() <= 80) {
-                            if (oldText) {
-                                [pb clearContents];
-                                [pb setString:oldText forType:NSPasteboardTypeString];
-                            }
-                            send_text(0, conv);
+                        std::u16string conv = selfPlat->engine->convert_text(
+                            ns_to_u16(sel), selfPlat->is_ru_layout_active(), to_ru);
+                        const bool has_newline = (conv.find(u'\n') != std::u16string::npos ||
+                                                  conv.find(u'\r') != std::u16string::npos);
+                        if (conv.size() <= 80 && !has_newline) {
+                            restore_pasteboard(pb, savedClip, seqAfterCopy);
+                            selfPlat->send_text(0, conv);
                         } else {
                             [pb clearContents];
-                            [pb setString:u16_to_ns(conv) forType:NSPasteboardTypeString];
-                            post_tagged_key(src, kVK_ANSI_V, true, kCGEventFlagMaskCommand);
-                            post_tagged_key(src, kVK_ANSI_V, false, kCGEventFlagMaskCommand);
-                            if (oldText) {
-                                NSString* saved = [oldText copy];
-                                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_MSEC),
+                            BOOL wrote = [pb setString:u16_to_ns(conv) forType:NSPasteboardTypeString];
+                            if (wrote) {
+                                NSInteger seqAfterWrite = pb.changeCount;
+                                post_tagged_key(src, kVK_ANSI_V, true, kCGEventFlagMaskCommand);
+                                post_tagged_key(src, kVK_ANSI_V, false, kCGEventFlagMaskCommand);
+                                NSArray<NSDictionary<NSPasteboardType, NSData*>*>* snap = savedClip;
+                                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 110 * NSEC_PER_MSEC),
                                                dispatch_get_main_queue(), ^{
-                                    NSPasteboard* p2 = [NSPasteboard generalPasteboard];
-                                    [p2 clearContents];
-                                    [p2 setString:saved forType:NSPasteboardTypeString];
+                                    if (!aliveFlag->load()) return;
+                                    restore_pasteboard([NSPasteboard generalPasteboard], snap, seqAfterWrite);
                                 });
+                            } else {
+                                restore_pasteboard(pb, savedClip, pb.changeCount);
                             }
                         }
-                        engine->on_selection_converted(to_ru);
-                    } else if (oldText) {
-                        [pb clearContents];
-                        [pb setString:oldText forType:NSPasteboardTypeString];
+                        selfPlat->engine->on_selection_converted(to_ru);
+                    } else {
+                        restore_pasteboard(pb, savedClip, seqAfterCopy);
                     }
                 });
             }
 
             if (src) CFRelease(src);
-            sel_busy.store(false);
+            busyFlag->store(false);
         });
     }
 
@@ -802,9 +871,9 @@ public:
 
     _statusItem.button.image = autoOn ? _iconAuto : _iconGame;
     if (wm == sw::WORK_MODE_SMART) {
-        _statusItem.button.toolTip = autoOn ? @"Switcher 0.8 [Умный]: Авто (S)" : @"Switcher 0.8 [Умный]: Игровой (G)";
+        _statusItem.button.toolTip = autoOn ? @"Switcher 0.8.1 [Умный]: Авто (S)" : @"Switcher 0.8.1 [Умный]: Игровой (G)";
     } else {
-        _statusItem.button.toolTip = autoOn ? @"Switcher 0.8: Авто (S)" : @"Switcher 0.8: Игровой (G)";
+        _statusItem.button.toolTip = autoOn ? @"Switcher 0.8.1: Авто (S)" : @"Switcher 0.8.1: Игровой (G)";
     }
 
     _itemSmart.state = (wm == sw::WORK_MODE_SMART) ? NSControlStateValueOn : NSControlStateValueOff;
@@ -821,7 +890,12 @@ public:
 }
 
 // ----- Действия меню -----
-- (void)onModeSmart:(id)sender { (void)sender; _engine->set_work_mode(sw::WORK_MODE_SMART, false); [self evaluateFrontmostAppWithSound:YES]; }
+- (void)onModeSmart:(id)sender {
+    (void)sender;
+    _engine->set_work_mode(sw::WORK_MODE_SMART, false);
+    [self evaluateFrontmostAppWithSound:NO];
+    _engine->play(_engine->auto_enabled() ? sw::SOUND_ON : sw::SOUND_OFF);
+}
 - (void)onModeAuto:(id)sender  { (void)sender; _engine->set_work_mode(sw::WORK_MODE_AUTO, true); }
 - (void)onModeGame:(id)sender  { (void)sender; _engine->set_work_mode(sw::WORK_MODE_GAME, true); }
 
@@ -917,6 +991,8 @@ public:
 
     // Встроенная защита macOS: в полях ввода паролей ничего не перехватываем
     if (IsSecureEventInputEnabled()) {
+        _physLShift = false;
+        _physRShift = false;
         _engine->reset_all();
         return event;
     }
@@ -1055,6 +1131,11 @@ static void input_sources_changed_cb(CFNotificationCenterRef, void* observer, CF
 
 - (void)onWatchdogTick:(NSTimer*)timer {
     (void)timer;
+    // Синхронизируем флаги физического Shift на случай потери события FlagsChanged
+    if ((CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & kCGEventFlagMaskShift) == 0) {
+        _physLShift = false;
+        _physRShift = false;
+    }
     if (!_eventTap) {
         if (AXIsProcessTrusted()) [self tryInstallEventTap];
     } else if (!CGEventTapIsEnabled(_eventTap)) {
@@ -1108,6 +1189,7 @@ static void input_sources_changed_cb(CFNotificationCenterRef, void* observer, CF
 
 - (void)applicationWillTerminate:(NSNotification*)notification {
     (void)notification;
+    if (_plat) _plat->alive->store(false);
     [_watchdogTimer invalidate];
     _watchdogTimer = nil;
     CFNotificationCenterRemoveEveryObserver(CFNotificationCenterGetDistributedCenter(), (__bridge const void*)self);

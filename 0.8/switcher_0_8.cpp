@@ -538,7 +538,7 @@ void init_lookup_tables() {
     }
 
     static const char* BAD_EN_TRIGRAMS_RAW[] = {
-        "ghb","ght","ghj","ghf","plh","xnj","rfr","tcn","tot","lkz","bkb","ytn","cnh",
+        "ghb","ghj","ghf","plh","xnj","rfr","tcn","tot","lkz","bkb","ytn","cnh",
         "djn","nfr","vjq","ndj","cdj","gjl","yfl","rnj","ult","rju","njr","plt","cnf",
         "njk","lfk","ckj","ljk","vju","gkj","crj"
     };
@@ -571,6 +571,7 @@ struct ReplaceJob {
     int extra_bs = 0;
     bool add_space = false;
     bool active = false;
+    HWND target_hwnd = NULL;
 };
 
 HHOOK g_kbd_hook = NULL;
@@ -639,6 +640,9 @@ void reset_shift_detector() {
 }
 
 void reset_buffers() {
+    g_pending_replace.active = false;
+    g_pending_replace.seq.clear();
+    g_pending_replace.target_hwnd = NULL;
     g_word.clear();
     g_last_word.clear();
     g_sentence.clear();
@@ -1128,8 +1132,9 @@ bool should_auto_switch(const std::vector<TypedKey>& word, bool is_ru) {
         if (s[0] == '\'' || s[0] == ',') return true;
 
         if (s.size() >= 3) {
-            for (size_t i = 1; i < s.size(); ++i)
-                if (s[i] == ',' || s[i] == '\'' || s[i] == '.') return true;
+            for (size_t i = 1; i + 1 < s.size(); ++i)
+                if (s[i] == ',' || s[i] == '.') return true;
+            if ((s.back() == ',' || s.back() == '\'') && !is_plausible_en(s.substr(0, s.size() - 1))) return true;
             for (size_t i = 0; i + 1 < s.size(); ++i)
                 if (is_bad_en_bigram(s[i], s[i + 1])) return true;
             for (size_t i = 0; i + 2 < s.size(); ++i)
@@ -1235,6 +1240,8 @@ void flush_pending_replace() {
     ReplaceJob job = std::move(g_pending_replace);
     g_pending_replace.active = false;
     g_pending_replace.seq.clear();
+    g_pending_replace.target_hwnd = NULL;
+    if (job.target_hwnd && GetForegroundWindow() != job.target_hwnd) return;
     replace_word_fast(job.seq, job.to_ru, job.extra_bs, job.add_space);
 }
 
@@ -1244,17 +1251,82 @@ void schedule_replace(const std::vector<TypedKey>& seq, bool to_ru, int extra_bs
     g_pending_replace.to_ru = to_ru;
     g_pending_replace.extra_bs = extra_bs;
     g_pending_replace.add_space = add_space;
+    g_pending_replace.target_hwnd = GetForegroundWindow();
     g_pending_replace.active = true;
     if (g_msg_hwnd) PostMessageW(g_msg_hwnd, WM_DO_REPLACE, 0, 0);
 }
 
 // === БУФЕР ОБМЕНА И ПЕРЕВОД ВЫДЕЛЕНИЯ ===
+struct ClipFormatEntry {
+    UINT format = 0;
+    std::vector<BYTE> data;
+};
+
+bool is_hglobal_clipboard_format(UINT fmt) {
+    if (fmt == CF_UNICODETEXT || fmt == CF_TEXT || fmt == CF_OEMTEXT ||
+        fmt == CF_DIB || fmt == CF_DIBV5 || fmt == CF_HDROP) {
+        return true;
+    }
+    return (fmt >= 0xC000 && fmt <= 0xFFFF); // Зарегистрированные форматы (PNG, HTML Format, RTF и др.)
+}
+
 bool open_clipboard_retry(int retries = 6, int delay_ms = 10) {
     for (int i = 0; i < retries; ++i) {
-        if (OpenClipboard(NULL)) return true;
+        if (OpenClipboard(g_msg_hwnd)) return true;
         Sleep(delay_ms);
     }
     return false;
+}
+
+std::vector<ClipFormatEntry> snapshot_clipboard() {
+    std::vector<ClipFormatEntry> snap;
+    if (!open_clipboard_retry()) return snap;
+    constexpr size_t MAX_TOTAL_BYTES = 32 * 1024 * 1024;
+    size_t total = 0;
+    UINT fmt = 0;
+    while ((fmt = EnumClipboardFormats(fmt)) != 0) {
+        if (!is_hglobal_clipboard_format(fmt)) continue;
+        HANDLE hData = GetClipboardData(fmt);
+        if (!hData) continue;
+        SIZE_T sz = GlobalSize(hData);
+        if (sz == 0 || total + sz > MAX_TOTAL_BYTES) continue;
+        if (const void* p = GlobalLock(hData)) {
+            ClipFormatEntry entry;
+            entry.format = fmt;
+            entry.data.resize(sz);
+            std::memcpy(entry.data.data(), p, sz);
+            GlobalUnlock(hData);
+            total += sz;
+            snap.push_back(std::move(entry));
+        }
+    }
+    CloseClipboard();
+    return snap;
+}
+
+void restore_clipboard_snapshot(const std::vector<ClipFormatEntry>& snap, DWORD expected_seq) {
+    if (GetClipboardSequenceNumber() != expected_seq) return;
+    if (!open_clipboard_retry()) return;
+    if (GetClipboardSequenceNumber() != expected_seq) {
+        CloseClipboard();
+        return;
+    }
+    EmptyClipboard();
+    for (const auto& entry : snap) {
+        if (entry.data.empty()) continue;
+        if (HGLOBAL hGlob = GlobalAlloc(GMEM_MOVEABLE, entry.data.size())) {
+            if (void* pMem = GlobalLock(hGlob)) {
+                std::memcpy(pMem, entry.data.data(), entry.data.size());
+                GlobalUnlock(hGlob);
+                if (!SetClipboardData(entry.format, hGlob)) {
+                    GlobalFree(hGlob);
+                }
+            } else {
+                GlobalFree(hGlob);
+            }
+        }
+    }
+    CloseClipboard();
 }
 
 std::wstring get_clipboard_text() {
@@ -1270,24 +1342,31 @@ std::wstring get_clipboard_text() {
     return text;
 }
 
-void set_clipboard_text(const std::wstring& text) {
-    if (!open_clipboard_retry()) return;
-    EmptyClipboard();
-    if (!text.empty()) {
-        size_t size = (text.size() + 1) * sizeof(wchar_t);
-        if (HGLOBAL hGlob = GlobalAlloc(GMEM_MOVEABLE, size)) {
-            if (void* pMem = GlobalLock(hGlob)) {
-                std::memcpy(pMem, text.c_str(), size);
-                GlobalUnlock(hGlob);
-                if (!SetClipboardData(CF_UNICODETEXT, hGlob)) {
+bool set_clipboard_text(const std::wstring& text) {
+    if (!open_clipboard_retry()) return false;
+    bool ok = false;
+    if (EmptyClipboard()) {
+        if (text.empty()) {
+            ok = true;
+        } else {
+            size_t size = (text.size() + 1) * sizeof(wchar_t);
+            if (HGLOBAL hGlob = GlobalAlloc(GMEM_MOVEABLE, size)) {
+                if (void* pMem = GlobalLock(hGlob)) {
+                    std::memcpy(pMem, text.c_str(), size);
+                    GlobalUnlock(hGlob);
+                    if (SetClipboardData(CF_UNICODETEXT, hGlob)) {
+                        ok = true;
+                    } else {
+                        GlobalFree(hGlob);
+                    }
+                } else {
                     GlobalFree(hGlob);
                 }
-            } else {
-                GlobalFree(hGlob);
             }
         }
     }
     CloseClipboard();
+    return ok;
 }
 
 std::wstring convert_wstring_smart(const std::wstring& str, bool& out_to_ru) {
@@ -1324,8 +1403,7 @@ std::wstring convert_wstring_smart(const std::wstring& str, bool& out_to_ru) {
 DWORD WINAPI SelectionSwitchThread(LPVOID) {
     if (InterlockedCompareExchange(&g_sel_thread_running, 1, 0) != 0) return 0;
 
-    bool had_text = IsClipboardFormatAvailable(CF_UNICODETEXT) != FALSE;
-    std::wstring old_clip = had_text ? get_clipboard_text() : L"";
+    std::vector<ClipFormatEntry> old_clip = snapshot_clipboard();
     DWORD seq_before = GetClipboardSequenceNumber();
 
     std::vector<INPUT> copy_in;
@@ -1355,38 +1433,44 @@ DWORD WINAPI SelectionSwitchThread(LPVOID) {
     }
 
     if (changed) {
+        DWORD seq_after_copy = GetClipboardSequenceNumber();
         std::wstring sel = get_clipboard_text();
         if (!sel.empty()) {
             bool to_ru = false;
             std::wstring conv = convert_wstring_smart(sel, to_ru);
+            bool has_newline = (conv.find(L'\n') != std::wstring::npos || conv.find(L'\r') != std::wstring::npos);
 
-            if (conv.size() <= 80) {
-                if (had_text) set_clipboard_text(old_clip);
+            if (conv.size() <= 80 && !has_newline) {
+                restore_clipboard_snapshot(old_clip, seq_after_copy);
                 std::vector<INPUT> in;
                 in.reserve(conv.size() * 2);
                 for (wchar_t ch : conv) {
-                    if (ch == L'\r') continue;
-                    if (ch == L'\n') push_key_tap(in, VK_RETURN, 0, 0);
-                    else push_key_tap(in, 0, ch, KEYEVENTF_UNICODE);
+                    push_key_tap(in, 0, ch, KEYEVENTF_UNICODE);
                 }
                 SendInput(static_cast<UINT>(in.size()), in.data(), sizeof(INPUT));
+                switch_system_layout(to_ru);
+                if (g_msg_hwnd) PostMessageW(g_msg_hwnd, WM_RESET_BUFFERS, 0, 0);
+                post_play_effect(1);
             } else {
-                // Для длинных абзацев мгновенная вставка через Ctrl+V без потери символов
-                set_clipboard_text(conv);
-                std::vector<INPUT> paste_in;
-                paste_in.push_back(ctrl_d);
-                push_key_tap(paste_in, 'V', 0, 0);
-                paste_in.push_back(ctrl_u);
-                SendInput(static_cast<UINT>(paste_in.size()), paste_in.data(), sizeof(INPUT));
-                Sleep(80);
-                if (had_text) set_clipboard_text(old_clip);
+                // Длинный или многострочный текст вставляем целиком через Ctrl+V (не нажимает Enter в чатах)
+                if (set_clipboard_text(conv)) {
+                    DWORD seq_after_write = GetClipboardSequenceNumber();
+                    std::vector<INPUT> paste_in;
+                    paste_in.push_back(ctrl_d);
+                    push_key_tap(paste_in, 'V', 0, 0);
+                    paste_in.push_back(ctrl_u);
+                    SendInput(static_cast<UINT>(paste_in.size()), paste_in.data(), sizeof(INPUT));
+                    Sleep(100);
+                    restore_clipboard_snapshot(old_clip, seq_after_write);
+                    switch_system_layout(to_ru);
+                    if (g_msg_hwnd) PostMessageW(g_msg_hwnd, WM_RESET_BUFFERS, 0, 0);
+                    post_play_effect(1);
+                } else {
+                    restore_clipboard_snapshot(old_clip, seq_after_copy);
+                }
             }
-
-            switch_system_layout(to_ru);
-            if (g_msg_hwnd) PostMessageW(g_msg_hwnd, WM_RESET_BUFFERS, 0, 0);
-            post_play_effect(1);
-        } else if (had_text) {
-            set_clipboard_text(old_clip);
+        } else {
+            restore_clipboard_snapshot(old_clip, seq_after_copy);
         }
     }
     InterlockedExchange(&g_sel_thread_running, 0);
@@ -1601,13 +1685,17 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
                     bool single_upper = (g_word.size() == 1 && g_word[0].shift);
                     bool block_single_after_en = (g_word.size() == 1 && g_has_sentence_lang_history && g_prev_word_was_en);
 
+                    bool is_known_ru = (RU_SHORT_WORDS_BY_KEY.count(s) || g_ru_exc_exact.count(s));
+                    bool is_known_en = (EN_SHORT_WORDS_BY_KEY.count(s) ||
+                                        (s.size() >= 3 && g_en_exc_exact.count(s) && !is_plausible_ru(s)));
+
                     if (!g_word_is_ru && !single_upper && !block_single_after_en &&
-                        RU_SHORT_WORDS_BY_KEY.count(s) && !g_en_exc_exact.count(s)) {
+                        is_known_ru && !g_en_exc_exact.count(s)) {
                         g_word_is_ru = g_sentence_is_ru = true;
                         schedule_replace(g_word, true, 0, true);
                         post_play_effect(1);
                         switched = true;
-                    } else if (g_word_is_ru && EN_SHORT_WORDS_BY_KEY.count(s) && !g_ru_exc_exact.count(s)) {
+                    } else if (g_word_is_ru && is_known_en && !g_ru_exc_exact.count(s)) {
                         g_word_is_ru = g_sentence_is_ru = false;
                         schedule_replace(g_word, false, 0, true);
                         post_play_effect(1);
@@ -1667,9 +1755,9 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
 
             // Цифровой ряд и символы (\, -, =, !, ?, @, #, $, ^): сохраняем во фразе g_sentence, но не ломаем слова типа cs2 / snake_case
             if (!kd->is_word_key) {
+                g_last_word.clear();
                 if ((!shift && kd->id >= '0' && kd->id <= '9') || kd->id == '-') {
                     // Токен с цифрой/дефисом/подчёркиванием (cs2, utf-8, my_var, ghbdtn123) — без автосвитча, но доступен для 2xShift/F8
-                    g_last_word.clear();
                     g_word.push_back(tk);
                     g_ignore_current = true;
                 } else {
@@ -1687,6 +1775,7 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
             // Точка/слэш в начале команды (/tp, /help) или внутри URL/пути (site.com)
             if ((!g_word_is_ru && (kd->id == '.' || kd->id == '/')) || (g_word_is_ru && kd->id == '/')) {
                 bool slash_cmd = (!g_word_is_ru && kd->id == '/' && g_word.empty());
+                g_last_word.clear();
                 g_word.clear();
                 g_ignore_current = slash_cmd; // Команды вида /spawn не переключаются автоматически до пробела
                 if (g_expect_layout_active && sys_ru != g_expect_layout_ru) {

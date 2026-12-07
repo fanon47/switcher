@@ -219,6 +219,28 @@ void test_auto_switch() {
     }
     {
         Harness h(sw::WORK_MODE_AUTO, false);
+        h.type_keys("night light right don't can't it's ");
+        check(h.plat.text == u"night light right don't can't it's ",
+              "night / light / right и сокращения don't / can't / it's остаются EN", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.type_keys("kexit ");
+        check(h.plat.text == u"лучше ", "Слово из исключений kexit + пробел -> лучше", show(h.plat.text));
+        check(h.plat.layout_ru, "После kexit -> лучше раскладка RU");
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, true);
+        h.type_ru_keys(u"лучше ");
+        check(h.plat.text == u"лучше ", "Русское слово лучше в исключениях не переводится в EN", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, true);
+        h.type_ru_keys(u"мы ");
+        check(h.plat.text == u"мы ", "Русское «мы» (vs) не портится словарём исключений", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
         h.eng.load_exceptions_text(u"");
         h.type_keys("cfg ");
         check(h.plat.text == u"сап ", "Без исключений cfg переводится (проверка словаря)", show(h.plat.text));
@@ -227,6 +249,80 @@ void test_auto_switch() {
         Harness h(sw::WORK_MODE_GAME, false);
         h.type_keys("ghbdtn ");
         check(h.plat.text == u"ghbdtn ", "Игровой режим: автопереключение выключено", show(h.plat.text));
+    }
+    // Регрессии: буква «ю» (точка), расширения файлов, запятые в EN, раскладка «Русская (Apple)»
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.type_ru_keys(u"люблю ");
+        check(h.plat.text == u"люблю ", "k.,k. -> люблю (буква «ю» в EN-раскладке)", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.type_ru_keys(u"люди ");
+        check(h.plat.text == u"люди ", "k.lb -> люди (буква «ю»)", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.type_ru_keys(u"ключ ");
+        check(h.plat.text == u"ключ ", "rk.x -> ключ (буква «ю»)", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.type_ru_keys(u"июль ");
+        check(h.plat.text == u"июль ", "b.km -> июль (буква «ю»)", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.type_keys("index.html main.cpp file.txt ");
+        check(h.plat.text == u"index.html main.cpp file.txt ", "Имена файлов с точкой не ломаются", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.type_keys("yes, please. end, start ");
+        check(h.plat.text == u"yes, please. end, start ", "Английская пунктуация (. и ,) не ломается", show(h.plat.text));
+    }
+    {
+        // Раскладка «Русская (Apple)»: «ё» на клавише '\'
+        Harness h(sw::WORK_MODE_AUTO, false);
+        std::vector<sw::LayoutEntry> apple = sw::KeyTable::pc_layout_entries();
+        for (auto& e : apple) {
+            if (e.code == 41) { e.ru_low = u']'; e.ru_up = u'['; }
+            if (e.code == 43) { e.ru_low = 0x0451; e.ru_up = 0x0401; }
+        }
+        sw::KeyTable t;
+        t.build_dynamic(apple);
+        h.eng.set_key_table(t);
+
+        h.type_keys("\\n \\t dir\\file ");
+        check(h.plat.text == u"\\n \\t dir\\file ", "Apple-раскладка: \\n, \\t и dir\\file не переключаются в «ё»", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        std::vector<sw::LayoutEntry> apple = sw::KeyTable::pc_layout_entries();
+        for (auto& e : apple) {
+            if (e.code == 41) { e.ru_low = u']'; e.ru_up = u'['; }
+            if (e.code == 43) { e.ru_low = 0x0451; e.ru_up = 0x0401; }
+        }
+        sw::KeyTable t;
+        t.build_dynamic(apple);
+        h.eng.set_key_table(t);
+
+        h.type_ru_keys(u"всё ");
+        check(h.plat.text == u"всё ", "Apple-раскладка: dc\\ -> всё", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        std::vector<sw::LayoutEntry> apple = sw::KeyTable::pc_layout_entries();
+        for (auto& e : apple) {
+            if (e.code == 41) { e.ru_low = u']'; e.ru_up = u'['; }
+            if (e.code == 43) { e.ru_low = 0x0451; e.ru_up = 0x0401; }
+        }
+        sw::KeyTable t;
+        t.build_dynamic(apple);
+        h.eng.set_key_table(t);
+
+        h.type_ru_keys(u"ёлка ");
+        check(h.plat.text == u"ёлка ", "Apple-раскладка: \\krf -> ёлка", show(h.plat.text));
     }
 }
 
@@ -251,6 +347,22 @@ void test_double_shift() {
         h.type_keys("hello ");
         h.double_shift();
         check(h.plat.text == u"руддщ ", "Авто: после пробела переводится последнее слово", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.type_keys("hello !");
+        h.double_shift();
+        check(h.plat.text == u"руддщ !", "Авто: после «hello !» 2xShift не портит «!» и первую букву", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_GAME, false);
+        h.type_keys("abc");
+        sw::KeyEvent f8 = h.base(sw::KeyKind::F8, true);
+        h.eng.handle_key(f8);  // назначена отложенная замена (flush ещё не вызван)
+        h.plat.text = u"NEW";
+        h.eng.on_focus_changed();  // смена поля до выполнения замены
+        h.pump();
+        check(h.plat.text == u"NEW", "Смена фокуса отменяет отложенную замену (второе поле не портится)", show(h.plat.text));
     }
     {
         Harness h(sw::WORK_MODE_AUTO, false);
@@ -315,14 +427,30 @@ void test_hotkeys_and_modes() {
     Harness s(sw::WORK_MODE_SMART, false);
     s.eng.load_games_text(sw::utf8_to_u16(sw::default_games_text_macos()));
     sw::AppInfo vscode{"com.microsoft.VSCode", "/Applications/Visual Studio Code.app/Contents/MacOS/Electron", "Code", "public.app-category.developer-tools"};
+    sw::AppInfo intellij{"com.jetbrains.intellij", "/Applications/IntelliJ IDEA.app/Contents/MacOS/idea", "IntelliJ IDEA", ""};
     sw::AppInfo pycharm{"com.jetbrains.pycharm.ce", "/Applications/PyCharm CE.app/Contents/MacOS/pycharm", "PyCharm CE", ""};
+    sw::AppInfo cursor{"com.todesktop.230313mzl4w4u92", "/Applications/Cursor.app/Contents/MacOS/Cursor", "Cursor", ""};
+    sw::AppInfo vs{"com.microsoft.visual-studio", "/Applications/Visual Studio.app/Contents/MacOS/VisualStudio", "Visual Studio", ""};
+    sw::AppInfo sublime{"com.sublimetext.4", "/Applications/Sublime Text.app/Contents/MacOS/sublime_text", "Sublime Text", ""};
+    sw::AppInfo neovide{"com.neovide.neovide", "/Applications/Neovide.app/Contents/MacOS/neovide", "Neovide", ""};
+    sw::AppInfo webstorm{"com.jetbrains.webstorm", "/Applications/WebStorm.app/Contents/MacOS/webstorm", "WebStorm", ""};
+    sw::AppInfo zed{"dev.zed.Zed", "/Applications/Zed.app/Contents/MacOS/zed", "Zed", ""};
+    sw::AppInfo notepadpp{"", "/Users/me/CrossOver/notepad++.exe", "Notepad++", ""};
     sw::AppInfo safari{"com.apple.Safari", "/Applications/Safari.app/Contents/MacOS/Safari", "Safari", "public.app-category.productivity"};
     sw::AppInfo xcode{"com.apple.dt.Xcode", "/Applications/Xcode.app/Contents/MacOS/Xcode", "Xcode", "public.app-category.developer-tools"};
     sw::AppInfo steam_game{"com.example.game", "/Users/me/Library/Application Support/Steam/steamapps/common/Game/Game.app/Contents/MacOS/Game", "Game", ""};
     sw::AppInfo store_game{"com.example.puzzle", "/Applications/Puzzle.app/Contents/MacOS/Puzzle", "Puzzle", "public.app-category.puzzle-games"};
 
     check(s.eng.is_game_app(vscode), "VS Code из games.txt -> Игровой режим");
+    check(s.eng.is_game_app(intellij), "IntelliJ IDEA из games.txt -> Игровой режим");
     check(s.eng.is_game_app(pycharm), "PyCharm CE из games.txt -> Игровой режим");
+    check(s.eng.is_game_app(cursor), "Cursor из games.txt -> Игровой режим");
+    check(s.eng.is_game_app(vs), "Visual Studio из games.txt -> Игровой режим");
+    check(s.eng.is_game_app(sublime), "Sublime Text из games.txt -> Игровой режим");
+    check(s.eng.is_game_app(neovide), "Neovim (Neovide) из games.txt -> Игровой режим");
+    check(s.eng.is_game_app(webstorm), "WebStorm из games.txt -> Игровой режим");
+    check(s.eng.is_game_app(zed), "Zed из games.txt -> Игровой режим");
+    check(s.eng.is_game_app(notepadpp), "Notepad++ из games.txt -> Игровой режим");
     check(!s.eng.is_game_app(safari), "Safari -> Авто");
     check(!s.eng.is_game_app(xcode), "Xcode не путается с «code» -> Авто");
     check(s.eng.is_game_app(steam_game), "Игра из папки Steam -> Игровой режим");
@@ -356,6 +484,40 @@ void test_selection_and_files() {
 
     std::vector<uint8_t> wav = sw::builtin_sound_wav(sw::SOUND_ON);
     check(wav.size() > 1000 && std::string(wav.begin(), wav.begin() + 4) == "RIFF", "Синтез WAV (RIFF, стерео 44.1 кГц)");
+
+    // Защита от гонки раскладки после on_selection_converted:
+    // если ОС ещё не успела переключить раскладку на RU, следующий символ допечатывается в RU
+    {
+        struct LaggingPlatform : FakePlatform {
+            void switch_layout(bool) override { /* эмулируем задержку ОС */ }
+        };
+        LaggingPlatform lp;
+        sw::Engine eng(&lp);
+        sw::KeyTable t;
+        t.load_pc_default();
+        eng.set_key_table(t);
+        eng.set_work_mode(sw::WORK_MODE_AUTO, false);
+
+        eng.on_selection_converted(true);
+        sw::KeyEvent ev;
+        ev.kind = sw::KeyKind::Character;
+        ev.down = true;
+        ev.code = 33;  // 'f' -> 'а'
+        ev.time_ms = lp.clock + 20;
+        bool swallowed = eng.handle_key(ev);
+        check(swallowed && lp.text == u"а", "После on_selection_converted защита от лага раскладки активна", show(lp.text));
+    }
+
+    // Проверка ресурсов: resources/exceptions.txt должен защищать https://github.com
+    {
+        std::string exc_raw;
+        if (sw::read_file("resources/exceptions.txt", exc_raw)) {
+            Harness hr(sw::WORK_MODE_AUTO, false);
+            hr.eng.load_exceptions_text(sw::decode_text_bytes(exc_raw));
+            hr.type_keys("https://github.com ");
+            check(hr.plat.text == u"https://github.com ", "resources/exceptions.txt защищает https://github.com", show(hr.plat.text));
+        }
+    }
 }
 
 }  // namespace

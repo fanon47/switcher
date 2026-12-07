@@ -18,13 +18,13 @@
 
 ---
 
-## What's New in v0.8
+## What's New in v0.8.2
 
+- **Bugfixes & Stability (Windows + macOS):** resolved edge-case issues with auto-switching, focus changes, and clipboard handling.
 - **Compact Tray Menu:** streamlined menu with `Звук ▸` (Sound) and `Списки ▸` (Lists) submenus and right-aligned hotkeys.
-- **Windows Autostart:** automatically registers in `HKCU\...\Run` on first launch and can be toggled in one click from the tray menu (no admin rights required).
+- **Autostart (Windows & macOS):** enabled on first launch and toggleable in one click from the menu.
 - **Double `Shift` (`2xShift`) Always On:** built-in default across both Auto and Game modes.
-- **IDE & `games.txt` Priority:** user rules in `games.txt` now override the built-in whitelist; `code.exe` (VS Code) and `pycharm64.exe` (PyCharm) are included by default.
-- **Seamless Version Upgrade:** launching `switcher_0_8.exe` gracefully closes any running older instance (`0.7` / `0.6`) and takes over the tray icon.
+- **IDE & `games.txt` Priority:** user rules in `games.txt` override the built-in whitelist; VS Code & PyCharm are included by default.
 
 ---
 
@@ -41,12 +41,12 @@
 ## Quick Start
 
 ### Windows
-1. Download `Switcher-v0.8.1-win64.zip` (or `switcher_0_8.exe`) from **[Releases](https://github.com/fanon47/switcher/releases)**.
+1. Download `Switcher-v0.8.2-win64.zip` (or `switcher_0_8.exe`) from **[Releases](https://github.com/fanon47/switcher/releases)**.
 2. Extract and run `switcher_0_8.exe`.
 3. Look for the tray icon: 🟢 **`S`** (Auto-switch) or 🟠 **`G`** (Game Mode). **Right-click** to configure modes, audio, lists, and autostart.
 
 ### macOS (Apple Silicon M1–M4 & Intel)
-1. Download **`Switcher-v0.8.1-macos-universal.zip`** from **[Releases](https://github.com/fanon47/switcher/releases)** and unzip it.
+1. Download **`Switcher-v0.8.2-macos-universal.zip`** from **[Releases](https://github.com/fanon47/switcher/releases)** and unzip it.
 2. Move **`Switcher.app`** into **`/Applications`**.
 3. **If macOS shows a Gatekeeper warning** *(unsigned open-source app downloaded from the web)*, remove the quarantine attribute once in Terminal:
    ```bash
