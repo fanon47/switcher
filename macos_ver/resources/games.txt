@@ -7,8 +7,29 @@
 
 # Редакторы кода и IDE
 com.microsoft.vscode
+com.microsoft.vscodeinsiders
+com.jetbrains.intellij
+com.jetbrains.intellij.ce
 com.jetbrains.pycharm
 com.jetbrains.pycharm.ce
+com.todesktop.230313mzl4w4u92
+cursor
+com.microsoft.visual-studio
+visual studio
+com.sublimetext.4
+com.sublimetext.3
+com.sublimetext.2
+sublime text
+nvim
+neovim
+com.neovide.neovide
+com.qvacua.vimr
+com.jetbrains.webstorm
+dev.zed.zed
+dev.zed.zed-preview
+zed
+notepad++
+notepad++.exe
 
 # Игры (большинство игр определяется автоматически по категории App Store и папкам Steam/Epic)
 com.roblox.robloxplayer

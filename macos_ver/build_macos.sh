@@ -37,9 +37,14 @@ COMMON_FLAGS=(
 echo "==> Compiling Universal Binary (arm64 + x86_64)..."
 if clang++ "${COMMON_FLAGS[@]}" -arch arm64 -arch x86_64 \
     core/switcher_core.cpp macos/main_macos.mm \
-    -o "${MACOS_DIR}/${APP_NAME}" 2>/dev/null; then
+    -o "${MACOS_DIR}/${APP_NAME}"; then
     echo "    Built Universal Binary (arm64 + x86_64)"
+    lipo -info "${MACOS_DIR}/${APP_NAME}" || true
 else
+    if [[ -n "${CI:-}" ]]; then
+        echo "[ERROR] Universal Binary build failed in CI!" >&2
+        exit 1
+    fi
     echo "    Universal SDK unavailable, building for host architecture ($(uname -m))..."
     clang++ "${COMMON_FLAGS[@]}" \
         core/switcher_core.cpp macos/main_macos.mm \

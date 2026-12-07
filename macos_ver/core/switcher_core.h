@@ -13,7 +13,7 @@
 
 namespace sw {
 
-constexpr const char* kCoreVersion = "0.8.0-macos";
+constexpr const char* kCoreVersion = "0.8.1-macos";
 
 enum WorkMode : int { WORK_MODE_SMART = 0, WORK_MODE_AUTO = 1, WORK_MODE_GAME = 2 };
 enum SoundEvent : int { SOUND_SWITCH = 1, SOUND_ON = 2, SOUND_OFF = 3 };
