@@ -440,6 +440,10 @@ void test_hotkeys_and_modes() {
     sw::AppInfo xcode{"com.apple.dt.Xcode", "/Applications/Xcode.app/Contents/MacOS/Xcode", "Xcode", "public.app-category.developer-tools"};
     sw::AppInfo steam_game{"com.example.game", "/Users/me/Library/Application Support/Steam/steamapps/common/Game/Game.app/Contents/MacOS/Game", "Game", ""};
     sw::AppInfo store_game{"com.example.puzzle", "/Applications/Puzzle.app/Contents/MacOS/Puzzle", "Puzzle", "public.app-category.puzzle-games"};
+    sw::AppInfo cs2_app{"", "/Users/me/Games/CS2/cs2.exe", "Counter-Strike 2", ""};
+    sw::AppInfo ac_game{"", "/Users/me/Games/AssassinsCreed/ACBlackFlag.exe", "ACBlackFlag", ""};
+    sw::AppInfo switcher_self{"com.fanon47.switcher", "/Applications/Switcher.app/Contents/MacOS/Switcher", "Switcher", ""};
+    sw::AppInfo mac_dock{"com.apple.dock", "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock", "Dock", ""};
 
     check(s.eng.is_game_app(vscode), "VS Code из games.txt -> Игровой режим");
     check(s.eng.is_game_app(intellij), "IntelliJ IDEA из games.txt -> Игровой режим");
@@ -455,11 +459,23 @@ void test_hotkeys_and_modes() {
     check(!s.eng.is_game_app(xcode), "Xcode не путается с «code» -> Авто");
     check(s.eng.is_game_app(steam_game), "Игра из папки Steam -> Игровой режим");
     check(s.eng.is_game_app(store_game), "Категория *-games -> Игровой режим");
+    check(s.eng.is_game_app(cs2_app), "CS2 (cs2.exe) -> Игровой режим");
+    check(s.eng.is_game_app(ac_game), "Игра из папки /Games/ (ACBlackFlag.exe) -> Игровой режим");
 
     s.eng.evaluate_app(vscode, false);
     check(!s.eng.auto_enabled(), "Умный режим: переход в VS Code включает G");
+    s.eng.evaluate_app(switcher_self, false);
+    check(!s.eng.auto_enabled(), "Умный режим: открытие меню Switcher не сбрасывает G на S");
+    s.eng.evaluate_app(mac_dock, false);
+    check(!s.eng.auto_enabled(), "Умный режим: системный Dock не сбрасывает G на S");
     s.eng.evaluate_app(safari, false);
     check(s.eng.auto_enabled(), "Умный режим: переход в Safari возвращает S");
+    s.eng.evaluate_app(pycharm, false);
+    check(!s.eng.auto_enabled(), "Умный режим: переход в PyCharm включает G");
+    s.eng.evaluate_app(cs2_app, false);
+    check(!s.eng.auto_enabled(), "Умный режим: переход в CS2 оставляет G");
+    s.eng.evaluate_app(safari, false);
+    check(s.eng.auto_enabled(), "Умный режим: выход из CS2 в Safari возвращает S");
 }
 
 void test_selection_and_files() {

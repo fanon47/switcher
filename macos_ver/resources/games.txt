@@ -32,9 +32,15 @@ notepad++
 notepad++.exe
 
 # Игры (большинство игр определяется автоматически по категории App Store и папкам Steam/Epic)
+cs2
+cs2.exe
+counter-strike 2
 com.roblox.robloxplayer
 dota2
 league of legends
 world of warcraft
 hearthstone
 minecraft
+acblackflag.exe
+bodycam.exe
+ridersrepublic.exe

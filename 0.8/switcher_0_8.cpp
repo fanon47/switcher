@@ -1,6 +1,7 @@
 #define _WIN32_WINNT 0x0601
 #include <windows.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -576,7 +577,9 @@ struct ReplaceJob {
 
 HHOOK g_kbd_hook = NULL;
 HWINEVENTHOOK g_win_event_hook = NULL;
+HWINEVENTHOOK g_win_min_event_hook = NULL;
 HWND g_msg_hwnd = NULL;
+HWND g_last_real_hwnd = NULL;
 UINT g_wm_taskbar_created = 0;
 NOTIFYICONDATAW g_nid = {};
 HICON g_icon_active = NULL;
@@ -778,12 +781,16 @@ void load_games_if_needed(bool force = false) {
         if (hCreate != INVALID_HANDLE_VALUE) {
             const char* def =
                 "# Список игр для автоматического включения Игрового режима (G) в Умном режиме\r\n"
-                "# Можно указывать имя процесса (.exe) или часть пути (по одному в строке)\r\n"
+                "# Можно указывать имя процесса (.exe или без) или часть пути (по одному в строке)\r\n"
                 "cs2.exe\r\ndota2.exe\r\nvalorant-win64-shipping.exe\r\ngta5.exe\r\nr5apex.exe\r\n"
                 "tslgame.exe\r\nfortniteclient-win64-shipping.exe\r\noverwatch.exe\r\nrustclient.exe\r\n"
                 "escapefromtarkov.exe\r\neldenring.exe\r\ncyberpunk2077.exe\r\nwitcher3.exe\r\nbg3.exe\r\n"
-                "worldoftanks.exe\r\naces.exe\r\ndeadlock.exe\r\nrobloxplayerbeta.exe\r\n\r\n"
-                "# Редакторы кода и IDE\r\ncode.exe\r\npycharm64.exe\r\npycharm.exe\r\n";
+                "bg3_dx11.exe\r\nworldoftanks.exe\r\naces.exe\r\ndeadlock.exe\r\nrobloxplayerbeta.exe\r\n"
+                "acblackflag.exe\r\nacs.exe\r\nacc.exe\r\nbodycam.exe\r\nridersrepublic.exe\r\nridersrepublic_be.exe\r\n\r\n"
+                "# Редакторы кода и IDE\r\n"
+                "code.exe\r\ncode - insiders.exe\r\ncursor.exe\r\npycharm64.exe\r\npycharm.exe\r\n"
+                "jetbrains_client64.exe\r\nidea64.exe\r\nwebstorm64.exe\r\nclion64.exe\r\nrider64.exe\r\n"
+                "devenv.exe\r\nsublime_text.exe\r\nzed.exe\r\n";
             DWORD written = 0;
             WriteFile(hCreate, def, lstrlenA(def), &written, NULL);
             CloseHandle(hCreate);
@@ -817,9 +824,232 @@ void load_games_if_needed(bool force = false) {
     }
 }
 
-// === АВТОМАТИЧЕСКОЕ ОПРЕДЕЛЕНИЕ ИГР (SMART GAME MODE) ===
+// === АВТОМАТИЧЕСКОЕ ОПРЕДЕЛЕНИЕ ИГР И IDE (SMART GAME MODE) ===
+std::wstring normalize_win_slashes(std::wstring s) {
+    for (wchar_t& ch : s) {
+        if (ch == L'/') ch = L'\\';
+    }
+    return s;
+}
+
+std::wstring strip_exe_ext(const std::wstring& exe_name) {
+    if (exe_name.size() > 4 && exe_name.compare(exe_name.size() - 4, 4, L".exe") == 0) {
+        return exe_name.substr(0, exe_name.size() - 4);
+    }
+    return exe_name;
+}
+
+bool match_game_pattern(const std::wstring& raw_pat, const std::wstring& exe_name, const std::wstring& full_path) {
+    if (raw_pat.empty()) return false;
+    std::wstring pat = normalize_win_slashes(to_lower_w(raw_pat));
+    if (pat.find(L'\\') != std::wstring::npos) {
+        return !full_path.empty() && full_path.find(pat) != std::wstring::npos;
+    }
+    if (!exe_name.empty()) {
+        if (exe_name == pat) return true;
+        std::wstring stem = strip_exe_ext(exe_name);
+        if (!stem.empty() && stem == pat) return true;
+    }
+    return false;
+}
+
+bool is_transient_shell_class(const std::wstring& cls_lower) {
+    static const wchar_t* TRANSIENT_CLASSES[] = {
+        L"shell_traywnd",
+        L"shell_secondarytraywnd",
+        L"notifyiconoverflowwindow",
+        L"toplevelwindowforoverflowxamlisland",
+        L"tasklistthumbnailwnd",
+        L"multitaskingviewframe",
+        L"taskswitchingwnd",
+        L"xamlexplorerhostislandwindow",
+        L"nativeswitchertrayclass"
+    };
+    for (const wchar_t* tc : TRANSIENT_CLASSES) {
+        if (cls_lower == tc) return true;
+    }
+    return false;
+}
+
+bool is_transient_foreground_window(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return true;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == 0 || pid == GetCurrentProcessId()) return true;
+
+    wchar_t cls[128] = {0};
+    if (GetClassNameW(hwnd, cls, 127) > 0) {
+        if (is_transient_shell_class(to_lower_w(cls))) return true;
+    }
+    return false;
+}
+
+std::wstring lookup_exe_name_by_pid_toolhelp(DWORD target_pid) {
+    std::wstring res;
+    HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (hSnap == INVALID_HANDLE_VALUE) return res;
+    PROCESSENTRY32W pe = {};
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(hSnap, &pe)) {
+        do {
+            if (pe.th32ProcessID == target_pid) {
+                res = to_lower_w(pe.szExeFile);
+                break;
+            }
+        } while (Process32NextW(hSnap, &pe));
+    }
+    CloseHandle(hSnap);
+    return res;
+}
+
+struct ChildPidSearch {
+    DWORD host_pid = 0;
+    DWORD child_pid = 0;
+};
+
+BOOL CALLBACK find_uwp_child_pid_cb(HWND hwnd, LPARAM lParam) {
+    auto* ctx = reinterpret_cast<ChildPidSearch*>(lParam);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != 0 && pid != ctx->host_pid) {
+        ctx->child_pid = pid;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+bool query_process_identity(DWORD pid, std::wstring& full_path, std::wstring& exe_name) {
+    full_path.clear();
+    exe_name.clear();
+    if (pid == 0) return false;
+
+    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (hProc) {
+        wchar_t buf[MAX_PATH * 2] = {0};
+        DWORD sz = MAX_PATH * 2;
+        if (QueryFullProcessImageNameW(hProc, 0, buf, &sz) && sz > 0) {
+            full_path = normalize_win_slashes(to_lower_w(std::wstring(buf, sz)));
+            size_t slash = full_path.find_last_of(L'\\');
+            exe_name = (slash != std::wstring::npos) ? full_path.substr(slash + 1) : full_path;
+        }
+        CloseHandle(hProc);
+    }
+    // Резервный способ без OpenProcess: срабатывает даже для игр с жёсткими античитами (EAC, BattlEye, FACEIT, Vanguard)
+    if (exe_name.empty()) {
+        exe_name = lookup_exe_name_by_pid_toolhelp(pid);
+    }
+    return !exe_name.empty() || !full_path.empty();
+}
+
+bool is_borderless_fullscreen_window(HWND hwnd) {
+    if (!hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd)) return false;
+    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    // Обычные развёрнутые окна имеют WS_CAPTION; безрамочные игры снимают заголовок
+    if ((style & WS_CAPTION) == WS_CAPTION) return false;
+
+    RECT rc = {};
+    if (!GetWindowRect(hwnd, &rc)) return false;
+    HMONITOR hMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (!hMon) return false;
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(hMon, &mi)) return false;
+
+    const int tol = 4;
+    return (rc.left <= mi.rcMonitor.left + tol &&
+            rc.top <= mi.rcMonitor.top + tol &&
+            rc.right >= mi.rcMonitor.right - tol &&
+            rc.bottom >= mi.rcMonitor.bottom - tol);
+}
+
+bool classify_process_is_game(const std::wstring& full_path_in,
+                              const std::wstring& exe_name_in,
+                              const std::wstring& window_title_in,
+                              bool is_borderless_fullscreen,
+                              bool is_d3d_fullscreen,
+                              const std::vector<std::wstring>& custom_games) {
+    std::wstring full_path = normalize_win_slashes(to_lower_w(full_path_in));
+    std::wstring exe_name  = to_lower_w(exe_name_in);
+    if (exe_name.empty() && !full_path.empty()) {
+        size_t slash = full_path.find_last_of(L'\\');
+        exe_name = (slash != std::wstring::npos) ? full_path.substr(slash + 1) : full_path;
+    }
+
+    // 1. Проверка по пользовательскому списку games.txt (высший приоритет — перекрывает встроенный белый список,
+    //    работает даже если full_path недоступен из-за античита и известно только exe_name)
+    if (!exe_name.empty() || !full_path.empty()) {
+        for (const auto& pat : custom_games) {
+            if (match_game_pattern(pat, exe_name, full_path)) {
+                return true;
+            }
+        }
+    }
+
+    // 2. Белый список обычных программ, браузеров и видеоплееров (даже при полноэкранном YouTube остаётся S)
+    static const wchar_t* NON_GAME_EXES[] = {
+        L"explorer.exe", L"searchhost.exe", L"shellexperiencehost.exe", L"startmenuexperiencehost.exe",
+        L"applicationframehost.exe", L"lockapp.exe", L"dwm.exe",
+        L"chrome.exe", L"msedge.exe", L"firefox.exe", L"opera.exe", L"opera_gx.exe",
+        L"browser.exe", L"yandex.exe", L"brave.exe", L"vivaldi.exe",
+        L"telegram.exe", L"discord.exe", L"slack.exe", L"teams.exe", L"ms-teams.exe", L"whatsapp.exe", L"zoom.exe",
+        L"notepad.exe", L"notepad++.exe", L"code.exe", L"antigravity.exe", L"devenv.exe", L"idea64.exe",
+        L"windowsterminal.exe", L"cmd.exe", L"powershell.exe", L"pwsh.exe", L"conhost.exe",
+        L"steamwebhelper.exe", L"steam.exe", L"epicgameslauncher.exe", L"battle.net.exe", L"galaxyclient.exe",
+        L"vlc.exe", L"mpv.exe", L"mpc-hc64.exe", L"potplayermini64.exe",
+        L"obs64.exe", L"mstsc.exe", L"powerpnt.exe", L"winword.exe", L"excel.exe"
+    };
+    for (const wchar_t* ng : NON_GAME_EXES) {
+        if (exe_name == ng) return false;
+    }
+
+    // 3. Проверка по стандартным игровым директориям лаунчеров и общим игровым папкам
+    static const wchar_t* GAME_DIRS[] = {
+        L"\\steamapps\\common\\",
+        L"\\epic games\\",
+        L"\\riot games\\",
+        L"\\gog galaxy\\games\\",
+        L"\\gog games\\",
+        L"\\xboxgames\\",
+        L"\\ea games\\",
+        L"\\origin games\\",
+        L"\\ubisoft game launcher\\games\\",
+        L"\\ubisoft\\",
+        L"\\battlestate games\\",
+        L"\\wargaming.net\\",
+        L"\\rockstar games\\",
+        L"\\battle.net\\",
+        L"\\blizzard\\",
+        L"\\hoyoverse\\",
+        L"\\genshin impact\\",
+        L"\\star rail\\",
+        L"\\zenlesszonezero\\",
+        L"\\games\\"
+    };
+    if (!full_path.empty()) {
+        for (const wchar_t* dir : GAME_DIRS) {
+            if (full_path.find(dir) != std::wstring::npos) return true;
+        }
+    }
+
+    // 4. Minecraft (Java)
+    if (exe_name == L"javaw.exe" || exe_name == L"java.exe") {
+        std::wstring lw = to_lower_w(window_title_in);
+        if (lw.find(L"minecraft") != std::wstring::npos) return true;
+    }
+
+    // 5. Полноэкранный Direct3D или Borderless Fullscreen для любого процесса вне белого списка
+    if (is_d3d_fullscreen || is_borderless_fullscreen) {
+        return true;
+    }
+
+    return false;
+}
+
 bool detect_is_game_window(HWND hwnd) {
-    if (!hwnd) return false;
+    if (!hwnd || !IsWindow(hwnd)) return false;
+
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (root) hwnd = root;
 
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
@@ -827,79 +1057,37 @@ bool detect_is_game_window(HWND hwnd) {
 
     std::wstring full_path;
     std::wstring exe_name;
-    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (hProc) {
-        wchar_t buf[MAX_PATH * 2] = {0};
-        DWORD sz = MAX_PATH * 2;
-        if (QueryFullProcessImageNameW(hProc, 0, buf, &sz) && sz > 0) {
-            full_path = to_lower_w(std::wstring(buf, sz));
-            size_t slash = full_path.find_last_of(L"\\/");
-            exe_name = (slash != std::wstring::npos) ? full_path.substr(slash + 1) : full_path;
-        }
-        CloseHandle(hProc);
-    }
+    query_process_identity(pid, full_path, exe_name);
 
-    // 1. Проверка по пользовательскому списку games.txt (высший приоритет — перекрывает встроенный белый список)
-    if (!full_path.empty()) {
-        for (const auto& pat : g_custom_games) {
-            if (!pat.empty() && (exe_name == pat || full_path.find(pat) != std::wstring::npos)) {
-                return true;
+    // UWP / Microsoft Store / Xbox Game Pass: реальный процесс игры живёт в дочернем окне внутри ApplicationFrameHost.exe
+    if (exe_name == L"applicationframehost.exe") {
+        ChildPidSearch search = {pid, 0};
+        EnumChildWindows(hwnd, find_uwp_child_pid_cb, reinterpret_cast<LPARAM>(&search));
+        if (search.child_pid != 0) {
+            std::wstring child_path, child_exe;
+            if (query_process_identity(search.child_pid, child_path, child_exe)) {
+                full_path = std::move(child_path);
+                exe_name  = std::move(child_exe);
             }
         }
     }
 
-    // Белый список обычных программ и браузеров (даже в полноэкранном видео YouTube остаётся S)
-    static const wchar_t* NON_GAME_EXES[] = {
-        L"explorer.exe", L"searchhost.exe", L"shellexperiencehost.exe", L"applicationframehost.exe",
-        L"chrome.exe", L"msedge.exe", L"firefox.exe", L"opera.exe", L"browser.exe", L"brave.exe", L"vivaldi.exe",
-        L"telegram.exe", L"discord.exe", L"slack.exe", L"teams.exe", L"whatsapp.exe",
-        L"notepad.exe", L"notepad++.exe", L"code.exe", L"antigravity.exe", L"devenv.exe", L"idea64.exe",
-        L"windowsterminal.exe", L"cmd.exe", L"powershell.exe", L"pwsh.exe",
-        L"steamwebhelper.exe", L"steam.exe", L"epicgameslauncher.exe", L"battle.net.exe", L"galaxyclient.exe",
-        L"vlc.exe", L"mpv.exe", L"mpc-hc64.exe", L"potplayermini64.exe"
-    };
-    for (const wchar_t* ng : NON_GAME_EXES) {
-        if (exe_name == ng) return false;
+    wchar_t title_buf[256] = {0};
+    std::wstring title;
+    if (GetWindowTextW(hwnd, title_buf, 255) > 0) {
+        title = title_buf;
     }
 
-    // 2. Проверка по стандартным игровым директориям лаунчеров
-    static const wchar_t* GAME_DIRS[] = {
-        L"\\steamapps\\common\\",
-        L"\\epic games\\",
-        L"\\riot games\\",
-        L"\\gog galaxy\\games\\",
-        L"\\xboxgames\\",
-        L"\\ea games\\",
-        L"\\origin games\\",
-        L"\\ubisoft game launcher\\games\\",
-        L"\\battlestate games\\",
-        L"\\wargaming.net\\",
-        L"\\genshin impact\\",
-        L"\\star rail\\",
-        L"\\zenlesszonezero\\"
-    };
-    for (const wchar_t* dir : GAME_DIRS) {
-        if (full_path.find(dir) != std::wstring::npos) return true;
-    }
-
-    // Minecraft (Java)
-    if (exe_name == L"javaw.exe" || exe_name == L"java.exe") {
-        wchar_t title[256] = {0};
-        if (GetWindowTextW(hwnd, title, 255) > 0) {
-            std::wstring lw = to_lower_w(title);
-            if (lw.find(L"minecraft") != std::wstring::npos) return true;
-        }
-    }
-
-    // 3. Эксклюзивный полноэкранный Direct3D-режим через штатный Shell API
+    bool d3d_fs = false;
     if (fnSHQueryUserNotificationState) {
         int state = 0;
         if (SUCCEEDED(fnSHQueryUserNotificationState(&state)) && state == QUNS_RUNNING_D3D_FULL_SCREEN) {
-            return true;
+            d3d_fs = true;
         }
     }
 
-    return false;
+    bool borderless_fs = is_borderless_fullscreen_window(hwnd);
+    return classify_process_is_game(full_path, exe_name, title, borderless_fs, d3d_fs, g_custom_games);
 }
 
 // === ИКОНКИ И ТРЕЙ ===
@@ -998,16 +1186,29 @@ void update_tray_state() {
 }
 
 void evaluate_foreground_mode(HWND fg, bool play_sound_on_change) {
-    bool is_game = detect_is_game_window(fg);
-    g_is_game_window_active.store(is_game, std::memory_order_relaxed);
-
     int wm = g_work_mode.load(std::memory_order_relaxed);
     bool target_auto = g_auto_enabled;
+
     if (wm == WORK_MODE_SMART) {
+        if (is_transient_foreground_window(fg)) {
+            // Служебные окна трея (скрытые значки ^, панель задач, Alt+Tab, меню Switcher) не сбрасывают режим G <-> S
+            return;
+        }
+        g_last_real_hwnd = fg;
+        bool is_game = detect_is_game_window(fg);
+        g_is_game_window_active.store(is_game, std::memory_order_relaxed);
         target_auto = !is_game;
     } else if (wm == WORK_MODE_AUTO) {
+        if (!is_transient_foreground_window(fg)) {
+            g_last_real_hwnd = fg;
+            g_is_game_window_active.store(detect_is_game_window(fg), std::memory_order_relaxed);
+        }
         target_auto = true;
     } else {
+        if (!is_transient_foreground_window(fg)) {
+            g_last_real_hwnd = fg;
+            g_is_game_window_active.store(detect_is_game_window(fg), std::memory_order_relaxed);
+        }
         target_auto = false;
     }
 
@@ -1021,10 +1222,19 @@ void evaluate_foreground_mode(HWND fg, bool play_sound_on_change) {
     }
 }
 
-VOID CALLBACK WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG, DWORD, DWORD) {
-    if (event == EVENT_SYSTEM_FOREGROUND && idObject == OBJID_WINDOW && hwnd && g_msg_hwnd) {
+VOID CALLBACK WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG, LONG, DWORD, DWORD) {
+    if ((event == EVENT_SYSTEM_FOREGROUND || event == EVENT_SYSTEM_MINIMIZEEND) && g_msg_hwnd) {
         PostMessageW(g_msg_hwnd, WM_FOREGROUND_CHECK, reinterpret_cast<WPARAM>(hwnd), 0);
     }
+}
+
+void reinstall_win_event_hooks() {
+    if (g_win_event_hook) { UnhookWinEvent(g_win_event_hook); g_win_event_hook = NULL; }
+    if (g_win_min_event_hook) { UnhookWinEvent(g_win_min_event_hook); g_win_min_event_hook = NULL; }
+    g_win_event_hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, NULL,
+                                       WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    g_win_min_event_hook = SetWinEventHook(EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZEEND, NULL,
+                                           WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 }
 
 // === РАСКЛАДКА И АНАЛИЗ СЛОВ ===
@@ -1842,6 +2052,11 @@ void show_tray_menu(HWND hwnd) {
     AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(hMenu, MF_STRING, ID_TRAY_EXIT, L"Выход\tCtrl+Shift+F8");
 
+    HWND cur_fg = GetForegroundWindow();
+    if (!is_transient_foreground_window(cur_fg)) {
+        g_last_real_hwnd = cur_fg;
+    }
+
     POINT pt;
     GetCursorPos(&pt);
     SetForegroundWindow(hwnd);
@@ -1898,8 +2113,8 @@ LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
         case WM_FOREGROUND_CHECK: {
             load_games_if_needed(false);
-            HWND fg = reinterpret_cast<HWND>(wParam);
-            if (!fg) fg = GetForegroundWindow();
+            HWND real_fg = GetForegroundWindow();
+            HWND fg = real_fg ? real_fg : reinterpret_cast<HWND>(wParam);
             bool force_snd = (lParam != 0);
             bool prev_auto = g_auto_enabled;
             evaluate_foreground_mode(fg, true);
@@ -1916,6 +2131,8 @@ LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 reset_buffers();
                 reset_shift_detector();
                 reinstall_keyboard_hook_if_needed();
+                reinstall_win_event_hooks();
+                evaluate_foreground_mode(GetForegroundWindow(), false);
             }
             return TRUE;
         case WM_TIMER:
@@ -1924,6 +2141,7 @@ LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 if (!(GetAsyncKeyState(VK_LSHIFT) & 0x8000)) g_phys_lshift = false;
                 if (!(GetAsyncKeyState(VK_RSHIFT) & 0x8000)) g_phys_rshift = false;
                 if (g_work_mode.load(std::memory_order_relaxed) == WORK_MODE_SMART) {
+                    load_games_if_needed(false);
                     evaluate_foreground_mode(GetForegroundWindow(), false);
                 }
             }
@@ -1945,13 +2163,19 @@ LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
         case WM_COMMAND:
             switch (LOWORD(wParam)) {
-                case ID_TRAY_MODE_SMART:
+                case ID_TRAY_MODE_SMART: {
                     g_work_mode.store(WORK_MODE_SMART, std::memory_order_relaxed);
                     save_settings();
-                    evaluate_foreground_mode(GetForegroundWindow(), false);
+                    load_games_if_needed(false);
+                    HWND target_fg = GetForegroundWindow();
+                    if (is_transient_foreground_window(target_fg) && g_last_real_hwnd && IsWindow(g_last_real_hwnd)) {
+                        target_fg = g_last_real_hwnd;
+                    }
+                    evaluate_foreground_mode(target_fg, false);
                     update_tray_state();
                     play_effect_now(g_auto_enabled ? 2 : 3);
                     break;
+                }
                 case ID_TRAY_MODE_AUTO:
                     g_work_mode.store(WORK_MODE_AUTO, std::memory_order_relaxed);
                     g_auto_enabled = true;
@@ -2063,6 +2287,7 @@ bool close_other_version_if_running() {
     return false;
 }
 
+#ifndef SWITCHER_UNIT_TEST
 int main() {
     init_paths();
 
@@ -2116,15 +2341,15 @@ int main() {
     rid.hwndTarget  = g_msg_hwnd;
     RegisterRawInputDevices(&rid, 1, sizeof(rid));
 
-    // Событийное отслеживание смены активного окна для авто-переключения Игрового режима (0% нагрузки в простое)
-    g_win_event_hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, NULL,
-                                       WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    // Событийное отслеживание смены активного окна и восстановления из свёрнутого состояния (0% нагрузки в простое)
+    reinstall_win_event_hooks();
 
     SetTimer(g_msg_hwnd, TIMER_WATCHDOG_ID, 5000, NULL);
 
     g_kbd_hook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, wc.hInstance, 0);
     if (!g_kbd_hook) {
         if (g_win_event_hook) UnhookWinEvent(g_win_event_hook);
+        if (g_win_min_event_hook) UnhookWinEvent(g_win_min_event_hook);
         Shell_NotifyIconW(NIM_DELETE, &g_nid);
         DestroyIcon(g_icon_active);
         DestroyIcon(g_icon_game);
@@ -2139,9 +2364,11 @@ int main() {
     }
 
     if (g_win_event_hook) UnhookWinEvent(g_win_event_hook);
+    if (g_win_min_event_hook) UnhookWinEvent(g_win_min_event_hook);
     if (g_kbd_hook) UnhookWindowsHookEx(g_kbd_hook);
     DestroyIcon(g_icon_active);
     DestroyIcon(g_icon_game);
     CloseHandle(hMutex);
     return 0;
 }
+#endif

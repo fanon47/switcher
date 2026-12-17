@@ -18,9 +18,9 @@
 
 ---
 
-## What's New in v0.8.2
+## What's New in v0.8.3
 
-- **Bugfixes & Stability (Windows + macOS):** resolved edge-case issues with auto-switching, focus changes, and clipboard handling.
+- **Smart Mode Bugfix (Windows + macOS):** fixed automatic `S` ↔ `G` switching for games (including anti-cheat and Borderless Fullscreen), IDEs (PyCharm, VS Code, etc.), and when opening the system tray.
 - **Compact Tray Menu:** streamlined menu with `Звук ▸` (Sound) and `Списки ▸` (Lists) submenus and right-aligned hotkeys.
 - **Autostart (Windows & macOS):** enabled on first launch and toggleable in one click from the menu.
 - **Double `Shift` (`2xShift`) Always On:** built-in default across both Auto and Game modes.
@@ -41,12 +41,12 @@
 ## Quick Start
 
 ### Windows
-1. Download `Switcher-v0.8.2-win64.zip` (or `switcher_0_8.exe`) from **[Releases](https://github.com/fanon47/switcher/releases)**.
+1. Download `Switcher-v0.8.3-win64.zip` (or `switcher_0_8.exe`) from **[Releases](https://github.com/fanon47/switcher/releases)**.
 2. Extract and run `switcher_0_8.exe`.
 3. Look for the tray icon: 🟢 **`S`** (Auto-switch) or 🟠 **`G`** (Game Mode). **Right-click** to configure modes, audio, lists, and autostart.
 
 ### macOS (Apple Silicon M1–M4 & Intel)
-1. Download **`Switcher-v0.8.2-macos-universal.zip`** from **[Releases](https://github.com/fanon47/switcher/releases)** and unzip it.
+1. Download **`Switcher-v0.8.3-macos-universal.zip`** from **[Releases](https://github.com/fanon47/switcher/releases)** and unzip it.
 2. Move **`Switcher.app`** into **`/Applications`**.
 3. **If macOS shows a Gatekeeper warning** *(unsigned open-source app downloaded from the web)*, remove the quarantine attribute once in Terminal:
    ```bash

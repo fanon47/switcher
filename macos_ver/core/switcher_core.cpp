@@ -335,12 +335,18 @@ std::string default_games_text_macos() {
            "notepad++.exe\n"
            "\n"
            "# Игры (большинство игр определяется автоматически по категории App Store и папкам Steam/Epic)\n"
+           "cs2\n"
+           "cs2.exe\n"
+           "counter-strike 2\n"
            "com.roblox.robloxplayer\n"
            "dota2\n"
            "league of legends\n"
            "world of warcraft\n"
            "hearthstone\n"
-           "minecraft\n";
+           "minecraft\n"
+           "acblackflag.exe\n"
+           "bodycam.exe\n"
+           "ridersrepublic.exe\n";
 }
 
 // ============================================================================
@@ -1090,16 +1096,26 @@ void Engine::toggle_auto_game() {
 
 bool Engine::is_game_app(const AppInfo& app) const {
     const std::string bundle = to_lower_utf8(app.bundle_id);
-    const std::string path = to_lower_utf8(app.exe_path);
+    std::string path = to_lower_utf8(app.exe_path);
+    std::replace(path.begin(), path.end(), '\\', '/');
     const std::string exe = base_name(path);
+    std::string exe_stem = exe;
+    if (exe_stem.size() > 4 && exe_stem.compare(exe_stem.size() - 4, 4, ".exe") == 0) {
+        exe_stem.resize(exe_stem.size() - 4);
+    }
     const std::string name = to_lower_utf8(app.name);
     const std::string category = to_lower_utf8(app.category);
 
     // 1. Пользовательский список games.txt — высший приоритет
-    for (const auto& pat : games_) {
-        if (pat.empty()) continue;
-        if (pat == bundle || pat == exe || pat == name) return true;
-        if (pat.find('/') != std::string::npos && contains_ci(path, pat)) return true;
+    for (const auto& raw_pat : games_) {
+        if (raw_pat.empty()) continue;
+        std::string pat = raw_pat;
+        std::replace(pat.begin(), pat.end(), '\\', '/');
+        if (pat.find('/') != std::string::npos) {
+            if (contains_ci(path, pat)) return true;
+            continue;
+        }
+        if (pat == bundle || pat == exe || pat == exe_stem || pat == name) return true;
     }
 
     // 2. Обычные программы (браузеры, мессенджеры, терминалы, лаунчеры) — всегда Авто
@@ -1121,7 +1137,7 @@ bool Engine::is_game_app(const AppInfo& app) const {
     // 4. Типичные папки игр и лаунчеров
     static const char* GAME_DIRS[] = {
         "/steamapps/common/", "/epic games/", "/riot games/", "/battle.net/", "/world of warcraft/",
-        "/gog games/", "/crossover/", "/whisky/", "/heroic/"
+        "/gog games/", "/crossover/", "/whisky/", "/heroic/", "/games/"
     };
     for (const char* dir : GAME_DIRS)
         if (contains_ci(path, dir)) return true;
@@ -1135,7 +1151,22 @@ bool Engine::is_game_app(const AppInfo& app) const {
 }
 
 bool Engine::evaluate_app(const AppInfo& app, bool play_sound_on_change) {
-    is_game_window_active_ = is_game_app(app);
+    const std::string bundle = to_lower_utf8(app.bundle_id);
+    const bool transient =
+        (bundle.empty() && app.exe_path.empty() && app.name.empty()) ||
+        bundle == "com.fanon47.switcher" ||
+        bundle == "com.apple.dock" ||
+        bundle == "com.apple.controlcenter" ||
+        bundle == "com.apple.notificationcenterui" ||
+        bundle == "com.apple.systemuiserver";
+
+    if (work_mode_ == WORK_MODE_SMART && transient) {
+        return false;
+    }
+
+    if (!transient) {
+        is_game_window_active_ = is_game_app(app);
+    }
     bool target = auto_enabled_;
     if (work_mode_ == WORK_MODE_SMART) target = !is_game_window_active_;
     else if (work_mode_ == WORK_MODE_AUTO) target = true;
