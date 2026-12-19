@@ -14,6 +14,14 @@
 
 *Умный Игровой режим (Игры + IDE) • Двойной `Shift` по умолчанию • Компактное меню в трее • Автозапуск с Windows • Встроенные звуки*
 
+<br>
+
+<details open>
+<summary><b>🎬 Промо-демо (13 сек, проигрывается 1 раз)</b></summary>
+<br>
+<img src="assets/switcher_promo.webp" alt="Switcher — промо-демо автопереключения раскладки" width="340" />
+</details>
+
 </div>
 
 ---
@@ -80,6 +88,8 @@
 ```text
 switcher/
 ├── .github/workflows/build.yml   # CI: автосборка Windows x64 + macOS Universal и публикация Releases
+├── assets/
+│   └── switcher_promo.webp       # Промо-анимация для README (1 проигрывание)
 ├── 0.9/                          # Актуальная Windows-версия (v0.9)
 │   ├── switcher_0_9.cpp          # Исходный код (C++17, Win32 API)
 │   ├── build.bat                 # Скрипт локальной сборки (MinGW-w64)

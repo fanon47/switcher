@@ -14,6 +14,14 @@
 
 *Smart Game Mode (Games + IDEs) • Built-in Double `Shift` • Compact Tray Menu • Windows Autostart • Synthesized Audio*
 
+<br>
+
+<details open>
+<summary><b>🎬 Promo Demo (13s, plays once)</b></summary>
+<br>
+<img src="assets/switcher_promo.webp" alt="Switcher layout auto-switching promo demo" width="340" />
+</details>
+
 </div>
 
 ---
