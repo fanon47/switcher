@@ -4,6 +4,7 @@
 #   имя приложения или исполняемого -> pycharm, Dota 2
 #   часть пути (обязательно с /)    -> /steamapps/common/
 # Узнать bundle id: osascript -e 'id of app "Visual Studio Code"'
+# Примечание: консольный nvim/vim работает внутри Terminal/iTerm2 — добавляйте GUI-клиент или сам терминал.
 
 # Редакторы кода и IDE
 com.microsoft.vscode
@@ -20,8 +21,6 @@ com.sublimetext.4
 com.sublimetext.3
 com.sublimetext.2
 sublime text
-nvim
-neovim
 com.neovide.neovide
 com.qvacua.vimr
 com.jetbrains.webstorm

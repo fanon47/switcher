@@ -20,17 +20,35 @@ bool is_valid_utf8(const std::string& s) {
     size_t i = 0;
     while (i < s.size()) {
         unsigned char c = static_cast<unsigned char>(s[i]);
-        size_t len = 0;
-        if (c < 0x80) len = 1;
-        else if ((c & 0xE0) == 0xC0) len = 2;
-        else if ((c & 0xF0) == 0xE0) len = 3;
-        else if ((c & 0xF8) == 0xF0) len = 4;
-        else return false;
-        if (i + len > s.size()) return false;
-        for (size_t k = 1; k < len; ++k) {
-            if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return false;
+        if (c < 0x80) {
+            ++i;
+            continue;
         }
-        i += len;
+        if (c >= 0xC2 && c <= 0xDF) {
+            if (i + 1 >= s.size()) return false;
+            unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+            if ((c1 & 0xC0) != 0x80) return false;
+            i += 2;
+        } else if (c >= 0xE0 && c <= 0xEF) {
+            if (i + 2 >= s.size()) return false;
+            unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+            unsigned char c2 = static_cast<unsigned char>(s[i + 2]);
+            if ((c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80) return false;
+            if (c == 0xE0 && c1 < 0xA0) return false;  // overlong
+            if (c == 0xED && c1 >= 0xA0) return false; // UTF-16 surrogates U+D800..U+DFFF
+            i += 3;
+        } else if (c >= 0xF0 && c <= 0xF4) {
+            if (i + 3 >= s.size()) return false;
+            unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+            unsigned char c2 = static_cast<unsigned char>(s[i + 2]);
+            unsigned char c3 = static_cast<unsigned char>(s[i + 3]);
+            if ((c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80 || (c3 & 0xC0) != 0x80) return false;
+            if (c == 0xF0 && c1 < 0x90) return false;  // overlong
+            if (c == 0xF4 && c1 > 0x8F) return false;  // > U+10FFFF
+            i += 4;
+        } else {
+            return false;
+        }
     }
     return true;
 }
@@ -111,6 +129,30 @@ std::string u16_to_utf8(const std::u16string& s) {
 }
 
 std::u16string decode_text_bytes(const std::string& raw) {
+    // UTF-16 LE BOM (классический «Юникод» Блокнота Windows)
+    if (raw.size() >= 2 && static_cast<unsigned char>(raw[0]) == 0xFF &&
+        static_cast<unsigned char>(raw[1]) == 0xFE) {
+        std::u16string out;
+        out.reserve((raw.size() - 2) / 2);
+        for (size_t i = 2; i + 1 < raw.size(); i += 2) {
+            uint16_t lo = static_cast<unsigned char>(raw[i]);
+            uint16_t hi = static_cast<unsigned char>(raw[i + 1]);
+            out.push_back(static_cast<char16_t>(lo | (hi << 8)));
+        }
+        return out;
+    }
+    // UTF-16 BE BOM
+    if (raw.size() >= 2 && static_cast<unsigned char>(raw[0]) == 0xFE &&
+        static_cast<unsigned char>(raw[1]) == 0xFF) {
+        std::u16string out;
+        out.reserve((raw.size() - 2) / 2);
+        for (size_t i = 2; i + 1 < raw.size(); i += 2) {
+            uint16_t hi = static_cast<unsigned char>(raw[i]);
+            uint16_t lo = static_cast<unsigned char>(raw[i + 1]);
+            out.push_back(static_cast<char16_t>((hi << 8) | lo));
+        }
+        return out;
+    }
     size_t off = 0;
     if (raw.size() >= 3 && static_cast<unsigned char>(raw[0]) == 0xEF &&
         static_cast<unsigned char>(raw[1]) == 0xBB && static_cast<unsigned char>(raw[2]) == 0xBF) {
@@ -174,7 +216,20 @@ bool write_file_if_missing(const std::string& path, const std::string& data, siz
 bool file_signature(const std::string& path, int64_t& sig) {
     struct stat st;
     if (stat(path.c_str(), &st) != 0) return false;
-    sig = static_cast<int64_t>(st.st_mtime) * 1000003LL + static_cast<int64_t>(st.st_size);
+#if defined(__APPLE__)
+    const int64_t ns = static_cast<int64_t>(st.st_mtimespec.tv_sec) * 1000000000LL +
+                       static_cast<int64_t>(st.st_mtimespec.tv_nsec);
+#elif defined(__linux__)
+    const int64_t ns = static_cast<int64_t>(st.st_mtim.tv_sec) * 1000000000LL +
+                       static_cast<int64_t>(st.st_mtim.tv_nsec);
+#else
+    const int64_t ns = static_cast<int64_t>(st.st_mtime) * 1000000000LL;
+#endif
+    uint64_t h = static_cast<uint64_t>(ns) ^ (static_cast<uint64_t>(st.st_size) * 0x9E3779B97F4A7C15ULL);
+    h ^= (h >> 30);
+    h *= 0xBF58476D1CE4E5B9ULL;
+    h ^= (h >> 27);
+    sig = static_cast<int64_t>(h);
     return true;
 }
 
@@ -294,10 +349,11 @@ std::vector<uint8_t> builtin_sound_wav(SoundEvent ev) {
 
 std::string default_exceptions_text() {
     return "# Словарь исключений Switcher (по одному слову в строке или через пробел)\n"
+           "# Слова с цифрами (вроде cs2, 3d) игнорируются автоматически при наборе.\n"
            "# Русские слова здесь НИКОГДА не будут переключаться на английский:\n"
            "файл\nпрайс\nскрин\nстрейф\nфрейм\nтрейд\nскин\nерунда\nлучше\n\n"
            "# Английские слова и сокращения здесь НИКОГДА не будут переключаться на русский:\n"
-           "cfg\nfps\ngpu\ncpu\nrgb\nbind\ncs2\ngg\nwp\nafk\nstd\nstr\nvs\nos\nhttps\n";
+           "cfg\nfps\ngpu\ncpu\nrgb\nbind\ngg\nwp\nafk\nstd\nstr\nvs\nos\nhttps\n";
 }
 
 std::string default_games_text_macos() {
@@ -307,6 +363,7 @@ std::string default_games_text_macos() {
            "#   имя приложения или исполняемого -> pycharm, Dota 2\n"
            "#   часть пути (обязательно с /)    -> /steamapps/common/\n"
            "# Узнать bundle id: osascript -e 'id of app \"Visual Studio Code\"'\n"
+           "# Примечание: консольный nvim/vim работает внутри Terminal/iTerm2 — добавляйте GUI-клиент или сам терминал.\n"
            "\n"
            "# Редакторы кода и IDE\n"
            "com.microsoft.vscode\n"
@@ -323,8 +380,6 @@ std::string default_games_text_macos() {
            "com.sublimetext.3\n"
            "com.sublimetext.2\n"
            "sublime text\n"
-           "nvim\n"
-           "neovim\n"
            "com.neovide.neovide\n"
            "com.qvacua.vimr\n"
            "com.jetbrains.webstorm\n"
@@ -373,7 +428,7 @@ const AnalysisTables& tables() {
     static const AnalysisTables t = [] {
         AnalysisTables r;
         static const char* BAD_EN_BIGRAMS_RAW[] = {
-            "bc","bf","bg","bh","bj","bk","bm","bn","bp","bq","bv","bw","bx","bz",
+            "bc","bf","bg","bh","bk","bn","bp","bq","bv","bw","bx","bz",
             "cb","cf","cj","cv","cx","cz",
             "dq","dx","dz",
             "fb","fj","fm","fq","fv","fx","fz",
@@ -383,12 +438,12 @@ const AnalysisTables& tables() {
             "kc","kj","kq","kv","kx","kz",
             "lj","lq","lx","lz",
             "mh","mj","mk","mq","mv","mx","mz",
-            "nx","nz",
+            "nx",
             "pb","pf","pq","pv","px","pz",
             "qa","qb","qc","qd","qe","qf","qg","qh","qi","qj","qk","ql","qm","qn","qo","qp","qq","qr","qs","qt","qv","qw","qx","qy","qz",
             "rj","rq","rx","rz",
             "sj","sx","sz",
-            "tj","tq","tz",
+            "tj","tq",
             "uq",
             "vb","vc","vd","vf","vg","vh","vj","vk","vm","vp","vq","vw","vx","vz",
             "wj","wq","wv","wx","wz",
@@ -462,10 +517,28 @@ bool is_ru_vowel_key(char c) {
 
 bool is_plausible_ru(const std::string& s) {
     if (s.empty() || s[0] == ']' || s[0] == 'm' || s[0] == 's' || s[0] == '/') return false;
+    // В русском языке слово на «ю» ('.') не начинается с «ю + гласная» и редких невозможных сочетаний
+    // (это также защищает расширения .tsx, .jsx, .svg, .tgz, .fbx, .xlsx, .zst, .bz2, .dbf, .dxf)
+    if (s[0] == '.' && s.size() >= 2) {
+        const char c1 = s[1];
+        if (is_ru_vowel_key(c1) || c1 == 'x' || c1 == 'i' || c1 == 'o' || c1 == 'w' || c1 == 'q' || c1 == ']' || c1 == 'm') {
+            return false;
+        }
+        if (s.size() >= 3) {
+            if (c1 == 'd' && s[2] != 't') return false;  // ювелир/ювентус, отсекает .dbf, .dxf
+            if (c1 == 'c' && s[2] != 'n') return false;  // юстиция, отсекает .cjs
+            if (c1 == 'v' && s[2] != 'j') return false;  // юмор, отсекает .vbs
+        }
+    }
     bool has_v = false;
-    for (char c : s) {
+    for (size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
         if (c == '/') return false;
-        if (is_ru_vowel_key(c)) has_v = true;
+        if (is_ru_vowel_key(c)) {
+            has_v = true;
+            // После русской гласной никогда не идёт «ы» (s) или «ь» (m)
+            if (i + 1 < s.size() && (s[i + 1] == 's' || s[i + 1] == 'm')) return false;
+        }
     }
     if (!has_v) return false;
     for (size_t i = 0; i + 1 < s.size(); ++i)
@@ -484,6 +557,69 @@ bool is_plausible_en(const std::string& s) {
     for (size_t i = 0; i + 1 < s.size(); ++i)
         if (is_bad_en_bigram(s[i], s[i + 1])) return false;
     return true;
+}
+
+// Частые EN-слова/корни со стыками из BAD_EN_BIGRAMS (webcam, webhook, clipboard, upbeat, abc, blitz, waltz, enzyme, benz, abnormal и т.п.),
+// которые не могут быть началом русских слов — не удаляем сами биграммы, чтобы не сломать магазин/зима/вирус/фирма/питание/идея.
+bool is_builtin_en_word(const std::string& s) {
+    if (s == "abc") return true;
+    static const char* PREFIXES[] = {
+        "web", "clip", "upb", "blitz", "waltz", "hertz", "quartz",
+        "enzy", "benz", "bronze", "frenzy", "abnorm", "dropb", "cupb", "upfront"
+    };
+    for (const char* p : PREFIXES) {
+        const size_t n = std::strlen(p);
+        if (s.size() >= n && s.compare(0, n, p) == 0) return true;
+    }
+    return false;
+}
+
+// Имена директорий и файлов без английских гласных (src\main, pkg\app, db.dbf, tmp.svg, btn.tsx)
+bool is_common_path_segment(const std::string& s) {
+    static const char* DIRS[] = {
+        "db", "src", "pkg", "cmd", "tmp", "mnt", "cfg", "usr", "etc", "var", "opt", "dev", "lib", "bin",
+        "doc", "img", "btn", "txt", "xml", "pdf", "csv", "sql", "log", "yml", "env", "css", "jsx", "tsx",
+        "svg", "png", "jpg", "gif", "zip", "tar", "dll", "exe", "dmg"
+    };
+    for (const char* d : DIRS) {
+        if (s == d) return true;
+    }
+    return false;
+}
+
+// Проверка русского слова, оканчивающегося на «ю» ('.'), когда пользователь нажал Пробел (играю, знаю, умею, дую, кую, ...)
+bool is_ru_word_ending_with_dot(const std::string& s, bool after_en_word) {
+    if (s.size() < 3 || s.back() != '.') return false;
+    const std::string prefix = s.substr(0, s.size() - 1);
+    if (!is_plausible_ru(s)) return false;
+    if (is_builtin_en_word(prefix)) return false;
+
+    if (prefix.size() == 2) {
+        // Глаголы на -ую (дую, кую, сую, мую, ную, пую, чую, шую) — префикс не является EN-словом
+        static const char* UNCONDITIONAL_UYU[] = {"le", "re", "ce", "ve", "ye", "ge", "xe", "ie"};
+        for (const char* w : UNCONDITIONAL_UYU) {
+            if (prefix == w) return true;
+        }
+        // рую (he.) / бую (be.): в английском he./be. встречаются в конце фраз — не трогаем после EN-слова
+        if (!after_en_word && (prefix == "he" || prefix == "be")) return true;
+        return !is_plausible_en(prefix);
+    }
+
+    if (!is_plausible_en(prefix)) return true;
+
+    const char prev = prefix[prefix.size() - 2];
+    const char last = prefix.back();
+    const bool prev_pure_en_vowel = (prev == 'a' || prev == 'e' || prev == 'i' || prev == 'o' || prev == 'u');
+    // В английском слово не оканчивается на <не-гласная (включая 'y') != l,r,f> + 'f' (играю=buhf., знаю=pyf., успеваю=ecgtdf.)
+    if (last == 'f' && !(prev_pure_en_vowel || prev == 'l' || prev == 'r' || prev == 'f')) {
+        return true;
+    }
+    // В английском слово не оканчивается на d/g/j/k/m/v/w/z + 't' (умею=evt.)
+    if (last == 't' && (prev == 'd' || prev == 'g' || prev == 'j' || prev == 'k' ||
+                        prev == 'm' || prev == 'v' || prev == 'w' || prev == 'z')) {
+        return true;
+    }
+    return false;
 }
 
 bool contains_ci(const std::string& haystack, const std::string& needle) {
@@ -681,6 +817,8 @@ void Engine::reset_buffers() {
     last_word_.clear();
     sentence_.clear();
     ignore_current_ = false;
+    dot_after_en_ = false;
+    last_was_en_shift_punct_ = false;
     expect_layout_active_ = false;
     has_sentence_lang_history_ = false;
     prev_word_was_en_ = false;
@@ -758,8 +896,8 @@ bool Engine::should_auto_switch(const std::vector<TypedKey>& word, bool is_ru) c
     const std::string s = extract_ids(word);
 
     if (!is_ru) {
-        if (en_exc_prefixes_.count(s) || !is_plausible_ru(s)) return false;
-        // Знак с Shift в конце слова («Note:», «https:», «{») — это пунктуация, а не русская буква
+        if (en_exc_prefixes_.count(s) || is_builtin_en_word(s) || !is_plausible_ru(s)) return false;
+        // Знак с Shift в конце слова («Note:», «https:», «{», «C:») — это пунктуация, а не русская буква
         const TypedKey& last = word.back();
         if (last.shift && !last.def->en_is_letter) return false;
 
@@ -768,10 +906,13 @@ bool Engine::should_auto_switch(const std::vector<TypedKey>& word, bool is_ru) c
             if (c == '[' || c == ']' || c == ';') return true;
             if (c == '`') {
                 // В раскладке «Русская (Apple)» клавиша «ё» — это обратный слэш '\':
-                // не срабатываем на escape-последовательности вроде \n, \t (длина 2) и на конце валидного EN-слова (dir\)
+                // не срабатываем на escape (\n, \t), пути (\Users, dir\, src\) и EN-слова после '\'
                 if (word[i].def->en_low == u'\\') {
-                    if (s.size() == 2 && i == 0) continue;
-                    if (i + 1 == s.size() && i > 0 && is_plausible_en(s.substr(0, i))) continue;
+                    if (i == 0 && (s.size() == 2 || word[1].shift || is_plausible_en(s.substr(1)))) continue;
+                    if (i + 1 == s.size() && i > 0 &&
+                        (is_plausible_en(s.substr(0, i)) || is_common_path_segment(s.substr(0, i)))) {
+                        continue;
+                    }
                 }
                 return true;
             }
@@ -910,6 +1051,8 @@ bool Engine::handle_key(const KeyEvent& ev) {
 
     // ----- Backspace -----
     if (ev.kind == KeyKind::Backspace) {
+        last_was_en_shift_punct_ = false;
+        dot_after_en_ = false;
         if (!word_.empty()) {
             word_.pop_back();
             if (word_.empty()) ignore_current_ = false;
@@ -930,14 +1073,24 @@ bool Engine::handle_key(const KeyEvent& ev) {
 
     // ----- Пробел -----
     if (ev.kind == KeyKind::Space) {
+        last_was_en_shift_punct_ = false;
+        dot_after_en_ = false;
+        if (platform_->active_layout() == ActiveLayout::Other && !expect_layout_active_) {
+            reset_buffers();
+            return false;
+        }
         bool switched = false;
         if (auto_enabled_ && !ignore_current_ && !word_.empty()) {
             const std::string s = extract_ids(word_);
             const bool single_upper = (word_.size() == 1 && word_[0].shift);
-            const bool block_single_after_en = (word_.size() == 1 && has_sentence_lang_history_ && prev_word_was_en_);
+            const bool after_en_word = (has_sentence_lang_history_ && prev_word_was_en_);
+            const bool block_single_after_en = (word_.size() == 1 && after_en_word);
             const auto& t = tables();
 
-            const bool is_known_ru = (t.ru_short_words.count(s) || ru_exc_exact_.count(s));
+            const bool is_ru_dot_word = (!word_is_ru_ && !word_.back().shift &&
+                                         is_ru_word_ending_with_dot(s, after_en_word) &&
+                                         !en_exc_exact_.count(s.substr(0, s.size() - 1)));
+            const bool is_known_ru = (t.ru_short_words.count(s) || ru_exc_exact_.count(s) || is_ru_dot_word);
             const bool is_known_en = (t.en_short_words.count(s) ||
                                       (s.size() >= 3 && en_exc_exact_.count(s) && !is_plausible_ru(s)));
 
@@ -981,10 +1134,18 @@ bool Engine::handle_key(const KeyEvent& ev) {
         return false;
     }
 
-    const bool sys_ru = platform_->is_ru_layout_active();
+    const ActiveLayout sys_layout = platform_->active_layout();
     if (expect_layout_active_) {
-        if (sys_ru == expect_layout_ru_ || now - layout_switch_tick_ > 250) expect_layout_active_ = false;
+        const bool matched = (expect_layout_ru_ && sys_layout == ActiveLayout::Ru) ||
+                             (!expect_layout_ru_ && sys_layout == ActiveLayout::En);
+        if (matched || now - layout_switch_tick_ > 250) expect_layout_active_ = false;
     }
+    // Третья раскладка (не RU и не EN: украинская, немецкая, французская и т.д.) — не вмешиваемся
+    if (sys_layout == ActiveLayout::Other && !expect_layout_active_) {
+        reset_buffers();
+        return false;
+    }
+    const bool sys_ru = (sys_layout == ActiveLayout::Ru);
     const bool effective_ru = expect_layout_active_ ? expect_layout_ru_ : sys_ru;
 
     if (word_.empty()) {
@@ -992,12 +1153,23 @@ bool Engine::handle_key(const KeyEvent& ev) {
     } else if (!ignore_current_ && !expect_layout_active_ && sys_ru != word_is_ru_) {
         // Пользователь сменил раскладку системным сочетанием
         word_.clear();
+        dot_after_en_ = false;
         word_is_ru_ = sys_ru;
     }
     if (sentence_.empty()) sentence_is_ru_ = effective_ru;
 
+    const bool prev_was_en_shift_punct = last_was_en_shift_punct_;
+    last_was_en_shift_punct_ = false;
+
     const TypedKey tk = {kd, ev.shift, ev.caps};
     push_sentence_key(tk);
+
+    // Если предыдущий символ был '.' после валидного EN-слова (index.html, app.tsx, re.match),
+    // любой следующий символ превращает токен в имя файла/свойство — не автопереключаем до пробела
+    if (dot_after_en_) {
+        dot_after_en_ = false;
+        ignore_current_ = true;
+    }
 
     // Цифры и знаки: сохраняем во фразе, но не ломаем токены вроде cs2 / utf-8 / snake_case
     if (!kd->is_word_key) {
@@ -1021,31 +1193,60 @@ bool Engine::handle_key(const KeyEvent& ev) {
         return retype_if_layout_lagging(tk, sys_ru);
     }
 
-    // Точка после английского слова/исключения (site.com, index.html, hello.) — разделитель,
-    // а внутри русского слова без гласных EN (люблю = k.,k., люди = k.lb, ключ = rk.x) — буква «ю».
-    if (!word_is_ru_ && kd->id == '.') {
+    // В раскладке «Русская (Apple)» клавиша '\' соответствует «ё»:
+    // защищаем пути Windows (C:\Users, c:\Users, dir\file, src\main, pkg\app)
+    if (!word_is_ru_ && kd->en_low == u'\\') {
+        const bool is_drive_colon = (word_.size() == 2 && word_[0].def->en_is_letter &&
+                                     word_[1].shift && word_[1].def->en_up == u':');
+        if (is_drive_colon || (word_.empty() && prev_was_en_shift_punct)) {
+            last_word_.clear();
+            word_.clear();
+            ignore_current_ = true;
+            return retype_if_layout_lagging(tk, sys_ru);
+        }
         if (!word_.empty()) {
             const std::string cur = extract_ids(word_);
-            if (ev.shift || is_plausible_en(cur) || en_exc_exact_.count(cur)) {
+            if (ev.shift || is_plausible_en(cur) || en_exc_exact_.count(cur) || is_common_path_segment(cur)) {
                 last_word_.clear();
                 word_.clear();
                 ignore_current_ = true;
                 return retype_if_layout_lagging(tk, sys_ru);
             }
-        } else if (ev.shift) {
+        }
+    }
+
+    // Знак пунктуации с Shift в EN-раскладке после строчной EN-буквы/слова (Note:, https:, key:val, std::cout, dict{a})
+    if (!word_is_ru_ && ev.shift && !kd->en_is_letter) {
+        if (!word_.empty()) {
+            const std::string cur = extract_ids(word_);
+            const bool prev_lower = !word_.back().shift;
+            const bool en_like = is_plausible_en(cur) || en_exc_exact_.count(cur) ||
+                                 en_exc_prefixes_.count(cur) || is_builtin_en_word(cur) ||
+                                 (cur.size() == 1 && cur[0] >= 'a' && cur[0] <= 'z');
+            if (prev_lower && en_like) {
+                last_word_.clear();
+                word_.clear();
+                ignore_current_ = false;
+                last_was_en_shift_punct_ = true;
+                return retype_if_layout_lagging(tk, sys_ru);
+            }
+        } else if (prev_was_en_shift_punct) {
+            // Повторный знак пунктуации вроде std::cout
             last_word_.clear();
-            word_.clear();
-            ignore_current_ = false;
+            last_was_en_shift_punct_ = true;
             return retype_if_layout_lagging(tk, sys_ru);
         }
     }
 
-    // В раскладке «Русская (Apple)» клавиша '\' соответствует «ё»: после валидного EN-слова (dir\file) это разделитель пути
-    if (!word_is_ru_ && kd->en_low == u'\\' && !word_.empty()) {
+    // Точка в EN-раскладке: после валидного EN-слова (index.html, app.tsx, hello., buhf., le.)
+    // сохраняем в word_ с флагом dot_after_en_ — на пробеле поймаем «играю/знаю/умею/дую»,
+    // а на следующей букве защитим имя файла / расширение (.tsx, .svg, index.html, re.match).
+    if (!word_is_ru_ && kd->id == '.' && !ev.shift && !word_.empty() && !ignore_current_) {
         const std::string cur = extract_ids(word_);
-        if (ev.shift || is_plausible_en(cur) || en_exc_exact_.count(cur)) {
-            word_.clear();
-            ignore_current_ = true;
+        if (is_plausible_en(cur) || en_exc_exact_.count(cur) || is_builtin_en_word(cur) || is_common_path_segment(cur)) {
+            last_word_.clear();
+            word_.push_back(tk);
+            dot_after_en_ = true;
             return retype_if_layout_lagging(tk, sys_ru);
         }
     }
@@ -1214,7 +1415,8 @@ void Engine::set_data_files(const std::string& exceptions_path, const std::strin
     exc_sig_ = games_sig_ = -1;
 }
 
-void Engine::reload_files(bool force) {
+bool Engine::reload_files(bool force) {
+    bool reloaded = false;
     auto reload_one = [&](const std::string& path, int64_t& sig, const std::string& def, bool is_games) {
         if (path.empty()) return;
         write_file_if_missing(path, def);
@@ -1227,9 +1429,11 @@ void Engine::reload_files(bool force) {
         const std::u16string text = decode_text_bytes(raw);
         if (is_games) load_games_text(text);
         else load_exceptions_text(text);
+        reloaded = true;
     };
     reload_one(exc_path_, exc_sig_, default_exc_, false);
     reload_one(games_path_, games_sig_, default_games_, true);
+    return reloaded;
 }
 
 void Engine::add_exception_word(const std::u16string& w) {
@@ -1239,10 +1443,13 @@ void Engine::add_exception_word(const std::u16string& w) {
     for (char16_t c : w) {
         char id = 0;
         bool is_ru = false;
-        if (keys_.char_to_id(c, id, is_ru)) {
-            (is_ru ? has_ru : has_en) = true;
-            seq.push_back(id);
+        if (!keys_.char_to_id(c, id, is_ru)) {
+            // Слово содержит цифры или знаки (например cs2, 3d, 2r) — не вырезаем их молча,
+            // иначе в словарь попадут обрывки (d, r, cs), ломающие переключение предлогов
+            return;
         }
+        (is_ru ? has_ru : has_en) = true;
+        seq.push_back(id);
     }
     if (seq.empty() || (has_ru && has_en)) return;
     auto& prefixes = has_ru ? ru_exc_prefixes_ : en_exc_prefixes_;

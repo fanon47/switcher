@@ -28,6 +28,8 @@ std::string show(const std::u16string& s) { return "got: \"" + sw::u16_to_utf8(s
 // ----- Фейковая платформа: текстовое поле + раскладка -----
 struct FakePlatform : sw::Platform {
     bool layout_ru = false;
+    sw::ActiveLayout layout_override = sw::ActiveLayout::En;
+    bool use_layout_override = false;
     std::u16string text;
     bool flush_requested = false;
     bool selection_requested = false;
@@ -35,8 +37,15 @@ struct FakePlatform : sw::Platform {
     int sounds = 0;
     uint64_t clock = 100000;
 
-    bool is_ru_layout_active() override { return layout_ru; }
-    void switch_layout(bool to_ru) override { layout_ru = to_ru; }
+    bool is_ru_layout_active() override { return active_layout() == sw::ActiveLayout::Ru; }
+    sw::ActiveLayout active_layout() override {
+        if (use_layout_override) return layout_override;
+        return layout_ru ? sw::ActiveLayout::Ru : sw::ActiveLayout::En;
+    }
+    void switch_layout(bool to_ru) override {
+        layout_ru = to_ru;
+        if (use_layout_override) layout_override = to_ru ? sw::ActiveLayout::Ru : sw::ActiveLayout::En;
+    }
     void send_text(int backspaces, const std::u16string& t) override {
         for (int i = 0; i < backspaces && !text.empty(); ++i) text.pop_back();
         text += t;
@@ -324,6 +333,109 @@ void test_auto_switch() {
         h.type_ru_keys(u"ёлка ");
         check(h.plat.text == u"ёлка ", "Apple-раскладка: \\krf -> ёлка", show(h.plat.text));
     }
+    // Регрессии v0.9: расширения файлов, частые EN-слова, код, «ю» на конце слова, пути Apple, цифры в exceptions.txt, третья раскладка
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.type_keys("app.tsx mod.jsx icon.svg arc.tgz file.cjs db.dbf mesh.fbx scr.vbs cad.dxf book.xlsx pack.zst raw.bz2 ");
+        check(h.plat.text == u"app.tsx mod.jsx icon.svg arc.tgz file.cjs db.dbf mesh.fbx scr.vbs cad.dxf book.xlsx pack.zst raw.bz2 ",
+              "Расширения с именами файлов (.tsx/.jsx/.svg/.tgz/.cjs/.dbf/.fbx/.vbs/.dxf/.xlsx/.zst/.bz2) не ломаются", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.type_keys(".tsx .jsx .svg .tgz .cjs .dbf .fbx .vbs .dxf .xlsx .zst .bz2 ");
+        check(h.plat.text == u".tsx .jsx .svg .tgz .cjs .dbf .fbx .vbs .dxf .xlsx .zst .bz2 ",
+              "Голые расширения (.tsx/.jsx/.svg/...) не ломаются", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.type_keys("object subject submit subnet webcam webhook webmail clipboard upbeat faq abc blitz waltz enzyme benz spf strcmp strchr ");
+        check(h.plat.text == u"object subject submit subnet webcam webhook webmail clipboard upbeat faq abc blitz waltz enzyme benz spf strcmp strchr ",
+              "Частые EN-слова и C-функции (object/webcam/clipboard/abc/blitz/enzyme/strcmp...) остаются EN", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.type_keys("key:val std::cout dict{a} re.match ");
+        check(h.plat.text == u"key:val std::cout dict{a} re.match ",
+              "Код и пунктуация внутри токена (key:val, std::cout, dict{a}, re.match) не ломаются", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.type_ru_keys(u"магазин зима вирус фирма лиса рис питание читает идея тяжело ");
+        check(h.plat.text == u"магазин зима вирус фирма лиса рис питание читает идея тяжело ",
+              "Русские слова (магазин/зима/вирус/фирма/лиса/рис/питание/читает/идея/тяжело) по-прежнему переключаются", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.type_ru_keys(u"играю ");
+        check(h.plat.text == u"играю ", "buhf. -> играю", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.type_ru_keys(u"знаю ");
+        check(h.plat.text == u"знаю ", "pyf. -> знаю", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.type_ru_keys(u"умею ");
+        check(h.plat.text == u"умею ", "evt. -> умею", show(h.plat.text));
+    }
+    {
+        const std::u16string verbs[] = {u"дую ", u"кую ", u"рую ", u"сую ", u"мую ", u"ную ", u"пую ", u"чую ", u"шую ", u"бую "};
+        bool all_ok = true;
+        std::string failed_info;
+        for (const auto& v : verbs) {
+            Harness h(sw::WORK_MODE_AUTO, false);
+            h.type_ru_keys(v);
+            if (h.plat.text != v) {
+                all_ok = false;
+                failed_info += sw::u16_to_utf8(v) + "=>" + sw::u16_to_utf8(h.plat.text) + "; ";
+            }
+        }
+        check(all_ok, "Глаголы на -ую (дую/кую/рую/сую/мую/ную/пую/чую/шую/бую) переключаются", failed_info);
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.type_keys("Let it be. Who is he. ");
+        check(h.plat.text == u"Let it be. Who is he. ", "Английские фразы с be. / he. в конце не портятся", show(h.plat.text));
+    }
+    {
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.type_ru_keys(u"Жизнь ");
+        check(h.plat.text == u"Жизнь ", "Заглавная Ж в начале слова (:bpym -> Жизнь)", show(h.plat.text));
+    }
+    {
+        // Apple-раскладка: пути Windows C:\Users и src\main.cpp, pkg\app
+        Harness h(sw::WORK_MODE_AUTO, false);
+        std::vector<sw::LayoutEntry> apple = sw::KeyTable::pc_layout_entries();
+        for (auto& e : apple) {
+            if (e.code == 41) { e.ru_low = u']'; e.ru_up = u'['; }
+            if (e.code == 43) { e.ru_low = 0x0451; e.ru_up = 0x0401; }
+        }
+        sw::KeyTable t;
+        t.build_dynamic(apple);
+        h.eng.set_key_table(t);
+
+        h.type_keys("C:\\Users\\dev src\\main.cpp pkg\\app ");
+        check(h.plat.text == u"C:\\Users\\dev src\\main.cpp pkg\\app ",
+              "Apple-раскладка: пути C:\\Users\\dev, src\\main.cpp, pkg\\app не ломаются", show(h.plat.text));
+    }
+    {
+        // Слова с цифрами в exceptions.txt (cs2, 3d, 2r, 4j, 2e, 1b, 2z) не портят русские предлоги в/к/о/у/и/я
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.eng.load_exceptions_text(u"cs2\n3d\n2r\n4j\n2e\n1b\n2z\n");
+        h.type_keys("d r j e b z ");
+        check(h.plat.text == u"в к о у и я ",
+              "Цифры в exceptions.txt (3d/2r/4j/2e/1b/2z) не ломают русские предлоги в/к/о/у/и/я", show(h.plat.text));
+    }
+    {
+        // Третья раскладка (не RU и не EN) не трактуется как EN и не вызывает ложных переключений
+        Harness h(sw::WORK_MODE_AUTO, false);
+        h.plat.use_layout_override = true;
+        h.plat.layout_override = sw::ActiveLayout::Other;
+        h.type_keys("ghbdtn z ");
+        check(h.plat.text == u"ghbdtn z " && h.plat.layout_override == sw::ActiveLayout::Other,
+              "Третья раскладка (ActiveLayout::Other) не автопереключается", show(h.plat.text));
+    }
 }
 
 void test_double_shift() {
@@ -488,6 +600,16 @@ void test_selection_and_files() {
     std::string cp1251 = "\xEF\xE8\xF0\xEE\xE3";  // «пирог» в CP1251
     check(sw::decode_text_bytes(cp1251) == u"пирог", "Чтение exceptions.txt в CP1251");
     check(sw::decode_text_bytes("\xEF\xBB\xBF\xD0\xBF\xD1\x80\xD0\xB8") == u"при", "Чтение UTF-8 с BOM");
+    // UTF-16 LE BOM («при»: 0x043F, 0x0440, 0x0438) и UTF-16 BE BOM
+    std::string utf16le("\xFF\xFE\x3F\x04\x40\x04\x38\x04", 8);
+    std::string utf16be("\xFE\xFF\x04\x3F\x04\x40\x04\x38", 8);
+    check(sw::decode_text_bytes(utf16le) == u"при", "Чтение UTF-16 LE BOM (формат Блокнота)");
+    check(sw::decode_text_bytes(utf16be) == u"при", "Чтение UTF-16 BE BOM");
+    // Overlong UTF-8 (0xC0 0xAF) и суррогаты UTF-8 (0xED 0xA0 0x80) отклоняются валидатором UTF-8 (идут в CP1251)
+    std::string overlong("\xC0\xAF", 2);
+    check(sw::decode_text_bytes(overlong) != u"/", "Overlong UTF-8 отклоняется decode_text_bytes");
+    std::string surrogate("\xED\xA0\x80", 3);
+    check(sw::decode_text_bytes(surrogate).size() == 3, "UTF-8 суррогат отклоняется decode_text_bytes");
 
     sw::IniFile ini;
     ini.set_int("WorkMode", 2);
@@ -524,10 +646,13 @@ void test_selection_and_files() {
         check(swallowed && lp.text == u"а", "После on_selection_converted защита от лага раскладки активна", show(lp.text));
     }
 
-    // Проверка ресурсов: resources/exceptions.txt должен защищать https://github.com
+    // Проверка ресурсов: resources/exceptions.txt (работает при запуске и из macos_ver/, и из корня репо)
     {
         std::string exc_raw;
-        if (sw::read_file("resources/exceptions.txt", exc_raw)) {
+        bool loaded = sw::read_file("resources/exceptions.txt", exc_raw) ||
+                      sw::read_file("macos_ver/resources/exceptions.txt", exc_raw);
+        check(loaded && !exc_raw.empty(), "Файл resources/exceptions.txt найден и прочитан");
+        if (loaded) {
             Harness hr(sw::WORK_MODE_AUTO, false);
             hr.eng.load_exceptions_text(sw::decode_text_bytes(exc_raw));
             hr.type_keys("https://github.com ");

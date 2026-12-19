@@ -13,7 +13,9 @@
 
 namespace sw {
 
-constexpr const char* kCoreVersion = "0.8.1-macos";
+constexpr const char* kCoreVersion = "0.9.0-macos";
+
+enum class ActiveLayout : int { En = 0, Ru = 1, Other = 2 };
 
 enum WorkMode : int { WORK_MODE_SMART = 0, WORK_MODE_AUTO = 1, WORK_MODE_GAME = 2 };
 enum SoundEvent : int { SOUND_SWITCH = 1, SOUND_ON = 2, SOUND_OFF = 3 };
@@ -28,7 +30,7 @@ enum SoundMode : int {
 // ===================== Unicode =====================
 std::u16string utf8_to_u16(const std::string& s);
 std::string u16_to_utf8(const std::u16string& s);
-std::u16string decode_text_bytes(const std::string& raw);  // UTF-8 (с BOM или без) либо CP1251
+std::u16string decode_text_bytes(const std::string& raw);  // UTF-16 LE/BE (с BOM), UTF-8 (с BOM или без) либо CP1251
 char16_t to_lower_char(char16_t c);
 std::u16string to_lower_u16(std::u16string s);
 std::string to_lower_utf8(const std::string& s);
@@ -146,6 +148,7 @@ class Platform {
 public:
     virtual ~Platform() = default;
     virtual bool is_ru_layout_active() = 0;
+    virtual ActiveLayout active_layout() { return is_ru_layout_active() ? ActiveLayout::Ru : ActiveLayout::En; }
     virtual void switch_layout(bool to_ru) = 0;
     virtual void send_text(int backspaces, const std::u16string& text) = 0;
     virtual void play_sound(SoundEvent ev, int sound_mode) = 0;
@@ -198,7 +201,7 @@ public:
     // Словари
     void set_data_files(const std::string& exceptions_path, const std::string& games_path,
                         const std::string& default_exceptions, const std::string& default_games);
-    void reload_files(bool force);
+    bool reload_files(bool force);
     void load_exceptions_text(const std::u16string& text);
     void load_games_text(const std::u16string& text);
 
@@ -243,6 +246,8 @@ private:
     bool has_sentence_lang_history_ = false;
     bool prev_word_was_en_ = false;
     bool ignore_current_ = false;
+    bool dot_after_en_ = false;
+    bool last_was_en_shift_punct_ = false;
 
     bool auto_enabled_ = true;
     int work_mode_ = WORK_MODE_SMART;

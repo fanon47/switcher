@@ -1,4 +1,4 @@
-// Switcher 0.8 (macOS) — нативный платформенный слой (Objective-C++17, ARC).
+// Switcher 0.9 (macOS) — нативный платформенный слой (Objective-C++17, ARC).
 // Реализует перехват клавиатуры/мыши через CGEventTap, смену раскладки через Carbon TIS,
 // динамическое считывание раскладок («Русская — ПК» и «Русская»), компактное меню в строке меню,
 // авто-игровой режим через NSWorkspace, звук через AVAudioPlayer и автозапуск через LaunchAgent.
@@ -110,6 +110,26 @@ bool set_launch_agent_enabled(bool enable, const std::string& exe_path) {
     return [plist writeToFile:plistPath atomically:YES];
 }
 
+bool is_temporary_launch_path(const std::string& exe_path) {
+    if (exe_path.empty()) return true;
+    NSString* p = [utf8_to_ns(exe_path) stringByStandardizingPath];
+    if ([p hasPrefix:@"/Volumes/"]) return true;
+    if ([p hasPrefix:@"/private/var/folders/"] || [p hasPrefix:@"/var/folders/"]) return true;
+    if ([p containsString:@"/AppTranslocation/"]) return true;
+    NSString* downloads = [[NSHomeDirectory() stringByAppendingPathComponent:@"Downloads"] stringByStandardizingPath];
+    if ([p hasPrefix:[downloads stringByAppendingString:@"/"]]) return true;
+    return false;
+}
+
+std::string input_source_id(TISInputSourceRef src) {
+    if (!src) return std::string();
+    CFStringRef srcIdRef = static_cast<CFStringRef>(TISGetInputSourceProperty(src, kTISPropertyInputSourceID));
+    if (srcIdRef && CFGetTypeID(srcIdRef) == CFStringGetTypeID()) {
+        return ns_to_utf8((__bridge NSString*)srcIdRef);
+    }
+    return std::string();
+}
+
 // ============================================================================
 // Работа с раскладками macOS (Carbon TIS + UCKeyTranslate)
 // ============================================================================
@@ -140,7 +160,8 @@ bool input_source_has_lang(TISInputSourceRef src, NSString* langCode) {
     return false;
 }
 
-TISInputSourceRef copy_preferred_input_source(bool want_ru, bool allow_non_installed = false) {
+TISInputSourceRef copy_preferred_input_source(bool want_ru, bool allow_non_installed = false,
+                                              const std::string& preferred_id = std::string()) {
     NSDictionary* filter = @{
         (__bridge NSString*)kTISPropertyInputSourceCategory : (__bridge NSString*)kTISCategoryKeyboardInputSource,
         (__bridge NSString*)kTISPropertyInputSourceIsSelectCapable : @YES
@@ -150,6 +171,7 @@ TISInputSourceRef copy_preferred_input_source(bool want_ru, bool allow_non_insta
 
     TISInputSourceRef best = nullptr;
     bool bestHasLayout = false;
+    bool bestIsStandard = false;
     CFIndex count = CFArrayGetCount(list);
     NSString* targetLang = want_ru ? @"ru" : @"en";
 
@@ -157,9 +179,14 @@ TISInputSourceRef copy_preferred_input_source(bool want_ru, bool allow_non_insta
         TISInputSourceRef cand = static_cast<TISInputSourceRef>(const_cast<void*>(CFArrayGetValueAtIndex(list, i)));
         if (!cand || !input_source_has_lang(cand, targetLang)) continue;
 
-        CFStringRef srcIdRef = static_cast<CFStringRef>(TISGetInputSourceProperty(cand, kTISPropertyInputSourceID));
-        NSString* srcId = srcIdRef ? (__bridge NSString*)srcIdRef : @"";
+        const std::string curIdStr = input_source_id(cand);
+        if (!preferred_id.empty() && curIdStr == preferred_id) {
+            if (best) CFRelease(best);
+            best = static_cast<TISInputSourceRef>(const_cast<void*>(CFRetain(cand)));
+            break;
+        }
 
+        NSString* srcId = utf8_to_ns(curIdStr);
         // Предпочитаем стандартные раскладки с таблицей UCKeyLayout
         CFDataRef layoutData = static_cast<CFDataRef>(TISGetInputSourceProperty(cand, kTISPropertyUnicodeKeyLayoutData));
         if (!best || (!bestHasLayout && layoutData != nullptr)) {
@@ -167,12 +194,14 @@ TISInputSourceRef copy_preferred_input_source(bool want_ru, bool allow_non_insta
             best = static_cast<TISInputSourceRef>(const_cast<void*>(CFRetain(cand)));
             bestHasLayout = (layoutData != nullptr);
         }
-        if (layoutData != nullptr) {
+        if (layoutData != nullptr && !bestIsStandard) {
             if ((!want_ru && ([srcId hasSuffix:@".ABC"] || [srcId hasSuffix:@".US"])) ||
                 (want_ru && ([srcId hasSuffix:@".RussianWin"] || [srcId hasSuffix:@".Russian"]))) {
                 if (best) CFRelease(best);
                 best = static_cast<TISInputSourceRef>(const_cast<void*>(CFRetain(cand)));
-                break;
+                bestHasLayout = true;
+                bestIsStandard = true;
+                if (preferred_id.empty()) break;
             }
         }
     }
@@ -245,14 +274,15 @@ std::vector<sw::LayoutEntry> fallback_macos_pc_entries() {
     };
 }
 
-sw::KeyTable build_system_key_table() {
+sw::KeyTable build_system_key_table(const std::string& preferred_en_id = std::string(),
+                                    const std::string& preferred_ru_id = std::string()) {
     sw::KeyTable table;
     table.build_dynamic(fallback_macos_pc_entries());
 
-    TISInputSourceRef enSrc = copy_preferred_input_source(false, false);
-    if (!enSrc) enSrc = copy_preferred_input_source(false, true);
-    TISInputSourceRef ruSrc = copy_preferred_input_source(true, false);
-    if (!ruSrc) ruSrc = copy_preferred_input_source(true, true);
+    TISInputSourceRef enSrc = copy_preferred_input_source(false, false, preferred_en_id);
+    if (!enSrc) enSrc = copy_preferred_input_source(false, true, preferred_en_id);
+    TISInputSourceRef ruSrc = copy_preferred_input_source(true, false, preferred_ru_id);
+    if (!ruSrc) ruSrc = copy_preferred_input_source(true, true, preferred_ru_id);
 
     if (enSrc && ruSrc) {
         CFDataRef enData = static_cast<CFDataRef>(TISGetInputSourceProperty(enSrc, kTISPropertyUnicodeKeyLayoutData));
@@ -394,7 +424,16 @@ public:
     AVAudioPlayer* mem_switch_player = nil;
     AVAudioPlayer* mem_on_player = nil;
     AVAudioPlayer* mem_off_player = nil;
-    AVAudioPlayer* custom_player = nil;
+
+    AVAudioPlayer* cust_switch_player = nil;
+    AVAudioPlayer* cust_on_player = nil;
+    AVAudioPlayer* cust_off_player = nil;
+    int64_t cust_switch_sig = -1;
+    int64_t cust_on_sig = -1;
+    int64_t cust_off_sig = -1;
+
+    std::string preferred_en_source_id;
+    std::string preferred_ru_source_id;
 
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
     std::shared_ptr<std::atomic<bool>> sel_busy = std::make_shared<std::atomic<bool>>(false);
@@ -402,6 +441,28 @@ public:
 
     ~MacPlatform() override {
         alive->store(false);
+    }
+
+    bool record_current_input_source() {
+        TISInputSourceRef cur = TISCopyCurrentKeyboardInputSource();
+        if (!cur) return false;
+        const std::string curId = input_source_id(cur);
+        bool changed = false;
+        if (!curId.empty()) {
+            if (input_source_has_lang(cur, @"ru")) {
+                if (preferred_ru_source_id != curId) {
+                    preferred_ru_source_id = curId;
+                    changed = true;
+                }
+            } else if (input_source_has_lang(cur, @"en")) {
+                if (preferred_en_source_id != curId) {
+                    preferred_en_source_id = curId;
+                    changed = true;
+                }
+            }
+        }
+        CFRelease(cur);
+        return changed;
     }
 
     void init_audio() {
@@ -428,17 +489,24 @@ public:
         ensure_wav(cust_off_wav, sw::SOUND_OFF);
     }
 
-    bool is_ru_layout_active() override {
+    sw::ActiveLayout active_layout() override {
         TISInputSourceRef cur = TISCopyCurrentKeyboardInputSource();
-        if (!cur) return false;
-        bool ru = input_source_has_lang(cur, @"ru");
+        if (!cur) return sw::ActiveLayout::En;
+        sw::ActiveLayout res = sw::ActiveLayout::Other;
+        if (input_source_has_lang(cur, @"ru")) res = sw::ActiveLayout::Ru;
+        else if (input_source_has_lang(cur, @"en")) res = sw::ActiveLayout::En;
         CFRelease(cur);
-        return ru;
+        return res;
+    }
+
+    bool is_ru_layout_active() override {
+        return active_layout() == sw::ActiveLayout::Ru;
     }
 
     void switch_layout(bool to_ru) override {
-        auto apply = [to_ru]() {
-            TISInputSourceRef target = copy_preferred_input_source(to_ru, false);
+        const std::string prefId = to_ru ? preferred_ru_source_id : preferred_en_source_id;
+        auto apply = [to_ru, prefId]() {
+            TISInputSourceRef target = copy_preferred_input_source(to_ru, false, prefId);
             if (target) {
                 TISSelectInputSource(target);
                 CFRelease(target);
@@ -512,6 +580,38 @@ public:
         }
     }
 
+    bool play_custom_cached(sw::SoundEvent ev) {
+        const std::string& path = (ev == sw::SOUND_SWITCH) ? cust_switch_wav
+                                : (ev == sw::SOUND_ON ? cust_on_wav : cust_off_wav);
+        AVAudioPlayer* __strong* slot = (ev == sw::SOUND_SWITCH) ? &cust_switch_player
+                                      : (ev == sw::SOUND_ON ? &cust_on_player : &cust_off_player);
+        int64_t* sigSlot = (ev == sw::SOUND_SWITCH) ? &cust_switch_sig
+                         : (ev == sw::SOUND_ON ? &cust_on_sig : &cust_off_sig);
+
+        int64_t curSig = -1;
+        if (!sw::file_signature(path, curSig)) {
+            *slot = nil;
+            *sigSlot = -1;
+            return false;
+        }
+        if (*slot == nil || *sigSlot != curSig) {
+            NSURL* url = [NSURL fileURLWithPath:utf8_to_ns(path)];
+            NSError* err = nil;
+            AVAudioPlayer* player = [[AVAudioPlayer alloc] initWithContentsOfURL:url error:&err];
+            if (!player) {
+                *slot = nil;
+                *sigSlot = -1;
+                return false;
+            }
+            [player prepareToPlay];
+            *slot = player;
+            *sigSlot = curSig;
+        }
+        (*slot).currentTime = 0.0;
+        [*slot play];
+        return true;
+    }
+
     void play_sound(sw::SoundEvent ev, int sound_mode) override {
         auto aliveFlag = alive;
         MacPlatform* selfPlat = this;
@@ -522,16 +622,7 @@ public:
                 return;
             }
             if (sound_mode == sw::SOUND_MODE_CUSTOM) {
-                const std::string& p = (ev == sw::SOUND_SWITCH) ? selfPlat->cust_switch_wav
-                                     : (ev == sw::SOUND_ON ? selfPlat->cust_on_wav : selfPlat->cust_off_wav);
-                NSURL* url = [NSURL fileURLWithPath:utf8_to_ns(p)];
-                NSError* err = nil;
-                AVAudioPlayer* player = [[AVAudioPlayer alloc] initWithContentsOfURL:url error:&err];
-                if (player) {
-                    selfPlat->custom_player = player;
-                    [selfPlat->custom_player play];
-                    return;
-                }
+                if (selfPlat->play_custom_cached(ev)) return;
             } else if (sound_mode == sw::SOUND_MODE_SYSTEM) {
                 NSString* sysName = (ev == sw::SOUND_SWITCH) ? @"Tink"
                                   : (ev == sw::SOUND_ON ? @"Glass" : @"Pop");
@@ -651,7 +742,7 @@ public:
                                 post_tagged_key(src, kVK_ANSI_V, true, kCGEventFlagMaskCommand);
                                 post_tagged_key(src, kVK_ANSI_V, false, kCGEventFlagMaskCommand);
                                 NSArray<NSDictionary<NSPasteboardType, NSData*>*>* snap = savedClip;
-                                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 110 * NSEC_PER_MSEC),
+                                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 240 * NSEC_PER_MSEC),
                                                dispatch_get_main_queue(), ^{
                                     if (!aliveFlag->load()) return;
                                     restore_pasteboard([NSPasteboard generalPasteboard], snap, seqAfterWrite);
@@ -719,6 +810,9 @@ public:
     CFMachPortRef _eventTap;
     CFRunLoopSourceRef _runLoopSource;
     NSTimer* _watchdogTimer;
+    double _watchdogInterval;
+    pid_t _lastFrontmostPid;
+    NSString* _lastFrontmostBundleId;
 
     bool _physLShift;
     bool _physRShift;
@@ -759,11 +853,21 @@ public:
     ini.load(_plat->ini_path);
     int configured = ini.get_int("AutostartConfigured", 0);
     int wantAuto = ini.get_int("AutostartEnabled", 1);
+    const bool tempPath = is_temporary_launch_path(_plat->exe_path);
+
     if (configured == 0) {
-        set_launch_agent_enabled(true, _plat->exe_path);
-        _plat->save_ini(1, 1);
+        // Не прописываем в LaunchAgents временный путь (.dmg / ~/Downloads / App Translocation)
+        if (tempPath) return;
+        if (set_launch_agent_enabled(true, _plat->exe_path)) {
+            _plat->save_ini(1, 1);
+        }
     } else if (wantAuto != 0) {
-        set_launch_agent_enabled(true, _plat->exe_path);
+        // Если пользователь вручную удалил plist, уважаем его выбор и не включаем автозапуск обратно
+        if (!is_launch_agent_enabled()) {
+            _plat->save_ini(1, 0);
+        } else if (!tempPath) {
+            set_launch_agent_enabled(true, _plat->exe_path);
+        }
     }
 }
 
@@ -871,10 +975,18 @@ public:
 
     _statusItem.button.image = autoOn ? _iconAuto : _iconGame;
     if (wm == sw::WORK_MODE_SMART) {
-        _statusItem.button.toolTip = autoOn ? @"Switcher 0.8.1 [Умный]: Авто (S)" : @"Switcher 0.8.1 [Умный]: Игровой (G)";
+        _statusItem.button.toolTip = autoOn ? @"Switcher 0.9 [Умный]: Авто (S)" : @"Switcher 0.9 [Умный]: Игровой (G)";
     } else {
-        _statusItem.button.toolTip = autoOn ? @"Switcher 0.8.1: Авто (S)" : @"Switcher 0.8.1: Игровой (G)";
+        _statusItem.button.toolTip = autoOn ? @"Switcher 0.9: Авто (S)" : @"Switcher 0.9: Игровой (G)";
     }
+
+    // Показываем ⇧F8 только на пункте, в который переключит Shift+F8 (без дубля на обоих)
+    unichar f8 = 0xF70B;
+    NSString* f8Key = [NSString stringWithCharacters:&f8 length:1];
+    _itemAuto.keyEquivalent = autoOn ? @"" : f8Key;
+    _itemAuto.keyEquivalentModifierMask = autoOn ? 0 : NSEventModifierFlagShift;
+    _itemGame.keyEquivalent = autoOn ? f8Key : @"";
+    _itemGame.keyEquivalentModifierMask = autoOn ? NSEventModifierFlagShift : 0;
 
     _itemSmart.state = (wm == sw::WORK_MODE_SMART) ? NSControlStateValueOn : NSControlStateValueOff;
     _itemAuto.state  = (wm == sw::WORK_MODE_AUTO)  ? NSControlStateValueOn : NSControlStateValueOff;
@@ -956,6 +1068,8 @@ public:
     if (!_engine) return;
     _engine->reload_files(false);
     NSRunningApplication* fg = [[NSWorkspace sharedWorkspace] frontmostApplication];
+    _lastFrontmostPid = fg ? fg.processIdentifier : 0;
+    _lastFrontmostBundleId = fg.bundleIdentifier ? [fg.bundleIdentifier copy] : @"";
     _engine->evaluate_app([self extractAppInfo:fg], playSound ? true : false);
     [self refreshUI];
 }
@@ -965,6 +1079,8 @@ public:
     _engine->reload_files(false);
     NSRunningApplication* app = note.userInfo[NSWorkspaceApplicationKey];
     if (!app) app = [[NSWorkspace sharedWorkspace] frontmostApplication];
+    _lastFrontmostPid = app ? app.processIdentifier : 0;
+    _lastFrontmostBundleId = app.bundleIdentifier ? [app.bundleIdentifier copy] : @"";
     _engine->evaluate_app([self extractAppInfo:app], true);
     [self refreshUI];
 }
@@ -1069,13 +1185,38 @@ static CGEventRef event_tap_callback(CGEventTapProxy, CGEventType type, CGEventR
     return self ? [self handleCGEvent:event type:type] : event;
 }
 
-static void input_sources_changed_cb(CFNotificationCenterRef, void* observer, CFStringRef, const void*, CFDictionaryRef) {
+static void input_sources_changed_cb(CFNotificationCenterRef, void* observer, CFStringRef name, const void*, CFDictionaryRef) {
     SwitcherController* self = (__bridge SwitcherController*)observer;
-    if (self) [self rebuildLayoutTable];
+    if (!self) return;
+    if (name && CFStringCompare(name, kTISNotifySelectedKeyboardInputSourceChanged, 0) == kCFCompareEqualTo) {
+        [self onSelectedInputSourceChanged];
+    } else {
+        [self rebuildLayoutTable];
+    }
+}
+
+- (void)onSelectedInputSourceChanged {
+    if (!_plat) return;
+    if (_plat->record_current_input_source()) {
+        [self rebuildLayoutTable];
+    }
 }
 
 - (void)rebuildLayoutTable {
-    if (_engine) _engine->set_key_table(build_system_key_table());
+    if (_engine && _plat) {
+        _engine->set_key_table(build_system_key_table(_plat->preferred_en_source_id, _plat->preferred_ru_source_id));
+    }
+}
+
+- (void)scheduleWatchdogWithInterval:(double)interval {
+    if (_watchdogTimer && _watchdogInterval == interval) return;
+    [_watchdogTimer invalidate];
+    _watchdogInterval = interval;
+    _watchdogTimer = [NSTimer scheduledTimerWithTimeInterval:interval
+                                                      target:self
+                                                    selector:@selector(onWatchdogTick:)
+                                                    userInfo:nil
+                                                     repeats:YES];
 }
 
 - (bool)tryInstallEventTap {
@@ -1137,12 +1278,23 @@ static void input_sources_changed_cb(CFNotificationCenterRef, void* observer, CF
         _physRShift = false;
     }
     if (!_eventTap) {
-        if (AXIsProcessTrusted()) [self tryInstallEventTap];
+        if (AXIsProcessTrusted() && [self tryInstallEventTap]) {
+            [self scheduleWatchdogWithInterval:5.0];
+        }
     } else if (!CGEventTapIsEnabled(_eventTap)) {
         CGEventTapEnable(_eventTap, true);
     }
     if (_engine && _engine->work_mode() == sw::WORK_MODE_SMART) {
-        [self evaluateFrontmostAppWithSound:NO];
+        const bool reloaded = _engine->reload_files(false);
+        NSRunningApplication* fg = [[NSWorkspace sharedWorkspace] frontmostApplication];
+        const pid_t curPid = fg ? fg.processIdentifier : 0;
+        NSString* curBundle = fg.bundleIdentifier ? fg.bundleIdentifier : @"";
+        if (reloaded || curPid != _lastFrontmostPid || ![curBundle isEqualToString:(_lastFrontmostBundleId ?: @"")]) {
+            _lastFrontmostPid = curPid;
+            _lastFrontmostBundleId = [curBundle copy];
+            _engine->evaluate_app([self extractAppInfo:fg], false);
+            [self refreshUI];
+        }
     }
 }
 
@@ -1159,7 +1311,8 @@ static void input_sources_changed_cb(CFNotificationCenterRef, void* observer, CF
     _engine->load_settings(ini);
 
     _plat->init_audio();
-    _engine->set_key_table(build_system_key_table());
+    _plat->record_current_input_source();
+    _engine->set_key_table(build_system_key_table(_plat->preferred_en_source_id, _plat->preferred_ru_source_id));
     _engine->set_data_files(_plat->exc_path, _plat->games_path,
                             sw::default_exceptions_text(), sw::default_games_text_macos());
     _engine->reload_files(true);
@@ -1175,16 +1328,17 @@ static void input_sources_changed_cb(CFNotificationCenterRef, void* observer, CF
     CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), (__bridge const void*)self,
                                     input_sources_changed_cb, kTISNotifyEnabledKeyboardInputSourcesChanged,
                                     nullptr, CFNotificationSuspensionBehaviorDeliverImmediately);
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), (__bridge const void*)self,
+                                    input_sources_changed_cb, kTISNotifySelectedKeyboardInputSourceChanged,
+                                    nullptr, CFNotificationSuspensionBehaviorDeliverImmediately);
 
-    if (![self tryInstallEventTap]) {
+    const bool tapInstalled = [self tryInstallEventTap];
+    if (!tapInstalled) {
         [self promptAccessibilityIfNeeded];
     }
 
-    _watchdogTimer = [NSTimer scheduledTimerWithTimeInterval:2.0
-                                                      target:self
-                                                    selector:@selector(onWatchdogTick:)
-                                                    userInfo:nil
-                                                     repeats:YES];
+    // 2 с — только пока ждём выдачу прав Accessibility; после активации хука снижаем до 5 с без лишних опросов
+    [self scheduleWatchdogWithInterval:tapInstalled ? 5.0 : 2.0];
 }
 
 - (void)applicationWillTerminate:(NSNotification*)notification {
